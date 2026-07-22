@@ -913,6 +913,220 @@
       text-indent: 0;
     }
 
+    .paper-frame[data-theme="business"] .paper-body {
+      font-family: var(--ui);
+      font-size: 14.5px;
+      line-height: 1.72;
+    }
+
+    .paper-frame[data-theme="business"] .paper-body h1,
+    .paper-frame[data-theme="business"] .paper-body h2,
+    .paper-frame[data-theme="business"] .paper-body h3,
+    .paper-frame[data-theme="business"] .paper-body h4 {
+      font-family: var(--ui);
+      letter-spacing: 0;
+    }
+
+    .paper-frame[data-theme="business"] .paper-body h1 {
+      margin-bottom: 1.35em;
+      padding: 0.58em 0.72em;
+      color: #18231e;
+      border: 0;
+      border-left: 0.2em solid var(--doc-accent);
+      background: linear-gradient(90deg,
+        color-mix(in srgb, var(--doc-accent) 12%, #fff) 0%,
+        color-mix(in srgb, var(--doc-accent) 4%, #fff) 72%,
+        transparent 100%);
+      font-size: 2.05em;
+      font-weight: 750;
+    }
+
+    .paper-frame[data-theme="business"] .paper-body h2 {
+      margin-top: 1.65em;
+      padding-bottom: 0.42em;
+      border-bottom: 1px solid color-mix(in srgb, var(--doc-accent) 30%, #d8d4ca);
+      font-size: 1.4em;
+    }
+
+    .paper-frame[data-theme="business"] .paper-body h2::before {
+      width: 1.35em;
+      height: 0.16em;
+      margin-right: 0.5em;
+      vertical-align: 0.28em;
+    }
+
+    .paper-frame[data-theme="business"] .paper-body blockquote {
+      padding: 0.75em 1em;
+      border: 1px solid color-mix(in srgb, var(--doc-accent) 28%, #ddd8ce);
+      border-left-width: 4px;
+      background: color-mix(in srgb, var(--doc-accent) 5%, #fff);
+    }
+
+    .paper-frame[data-theme="business"] .paper-body th {
+      color: #fff;
+      border-color: color-mix(in srgb, var(--doc-accent) 75%, #29332e);
+      background: color-mix(in srgb, var(--doc-accent) 82%, #29332e);
+    }
+
+    .paper-frame[data-theme="business"] .paper-body tr:nth-child(even) td {
+      background: color-mix(in srgb, var(--doc-accent) 4%, #fff);
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body {
+      font-family: var(--serif);
+      font-size: 15.5px;
+      line-height: 1.9;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body h1 {
+      margin-bottom: 1em;
+      padding: 0 0 0.42em;
+      border: 0;
+      font-size: 2.72em;
+      font-weight: 620;
+      letter-spacing: 0.08em;
+      text-align: center;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body h1::after {
+      width: 2.2em;
+      height: 3px;
+      display: block;
+      content: "";
+      margin: 0.42em auto 0;
+      background: var(--doc-accent);
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body h2 {
+      margin-top: 2em;
+      padding: 0.42em 0;
+      border-top: 1px solid #c9c3b8;
+      border-bottom: 1px solid #c9c3b8;
+      font-family: var(--ui);
+      font-size: 1.25em;
+      font-weight: 700;
+      letter-spacing: 0.12em;
+      text-align: center;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body h2::before {
+      display: none;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body h3 {
+      font-family: var(--ui);
+      letter-spacing: 0.06em;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body > p:first-of-type {
+      max-width: 88%;
+      margin: 0 auto 1.5em;
+      color: #4a544e;
+      font-size: 1.06em;
+      line-height: 1.8;
+      text-align: center;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body blockquote {
+      margin: 1.8em 1.4em;
+      padding: 0.4em 1.4em;
+      color: #3d4741;
+      border: 0;
+      border-top: 1px solid var(--doc-accent);
+      border-bottom: 1px solid var(--doc-accent);
+      background: transparent;
+      font-size: 1.08em;
+      text-align: center;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body table {
+      font-family: var(--serif);
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body th,
+    .paper-frame[data-theme="editorial"] .paper-body td {
+      border-right: 0;
+      border-left: 0;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body th {
+      background: transparent;
+      border-top: 2px solid #333b37;
+      border-bottom-color: #777d78;
+    }
+
+    .paper-frame[data-theme="editorial"] .paper-body tr:nth-child(even) td {
+      background: transparent;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body {
+      counter-reset: technical-section;
+      font-family: var(--ui);
+      font-size: 14.25px;
+      line-height: 1.72;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body h1,
+    .paper-frame[data-theme="technical"] .paper-body h2,
+    .paper-frame[data-theme="technical"] .paper-body h3,
+    .paper-frame[data-theme="technical"] .paper-body h4 {
+      font-family: var(--ui);
+      letter-spacing: -0.015em;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body h1 {
+      padding: 0 0 0.5em;
+      border-bottom: 3px solid var(--doc-accent);
+      font-size: 2.08em;
+      font-weight: 780;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body h2 {
+      counter-increment: technical-section;
+      font-size: 1.38em;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body h2::before {
+      width: auto;
+      height: auto;
+      content: counter(technical-section, decimal-leading-zero) " /";
+      margin-right: 0.52em;
+      color: var(--doc-accent);
+      background: transparent;
+      font-family: Consolas, "Cascadia Mono", monospace;
+      font-size: 0.72em;
+      font-weight: 700;
+      vertical-align: 0.12em;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body blockquote {
+      padding: 0.75em 1em;
+      border: 1px solid color-mix(in srgb, var(--doc-accent) 24%, #d8d4ca);
+      border-left: 4px solid var(--doc-accent);
+      background: color-mix(in srgb, var(--doc-accent) 6%, #fff);
+      font-family: var(--ui);
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body code {
+      border-color: color-mix(in srgb, var(--doc-accent) 22%, #d8d4ca);
+      background: color-mix(in srgb, var(--doc-accent) 5%, #f3efe7);
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body pre {
+      border-top: 3px solid var(--doc-accent);
+      background: #202724;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body pre code {
+      border: 0;
+      background: transparent;
+    }
+
+    .paper-frame[data-theme="technical"] .paper-body th {
+      border-bottom: 2px solid var(--doc-accent);
+      background: color-mix(in srgb, var(--doc-accent) 8%, #efede6);
+    }
+
     .empty-preview {
       display: grid;
       place-items: center;
@@ -1093,6 +1307,9 @@
                   <option value="classic">典雅书卷</option>
                   <option value="minimal">现代简洁</option>
                   <option value="academic">学术论文</option>
+                  <option value="business">商务报告</option>
+                  <option value="editorial">杂志专栏</option>
+                  <option value="technical">技术手册</option>
                 </select>
               </div>
             </div>
@@ -1148,7 +1365,7 @@
         </button>
         <p class="privacy-note">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.8 8.1 7 10 4.2-1.9 7-5.6 7-10V6l-7-3Z"></path></svg>
-          <span>转换完全在本机完成，文稿不会上传到网络。</span>
+          <span>文稿只在本机处理；网络图片会从原地址下载后嵌入。</span>
         </p>
       </aside>
 
@@ -1241,7 +1458,10 @@
       const state = {
         hostReady: false,
         renderTimer: 0,
-        pendingExport: false,
+        latestRenderRequestId: 0,
+        pendingExportRequestId: 0,
+        exportInProgress: false,
+        renderAfterExport: false,
         zoom: 0.72,
         toastTimer: 0
       };
@@ -1269,16 +1489,31 @@
       function scheduleRender() {
         updateCount();
         window.clearTimeout(state.renderTimer);
+        if (state.exportInProgress) {
+          state.renderAfterExport = true;
+          return;
+        }
         state.renderTimer = window.setTimeout(() => requestRender(false), 260);
       }
 
       function requestRender(forExport) {
         window.clearTimeout(state.renderTimer);
+        if (!forExport && state.exportInProgress) {
+          state.renderAfterExport = true;
+          return;
+        }
+
+        const requestId = ++state.latestRenderRequestId;
         if (forExport) {
-          state.pendingExport = true;
+          state.pendingExportRequestId = requestId;
+          state.exportInProgress = true;
           setExportBusy(true, "准备排版…");
         }
-        postToHost({ type: "render-markdown", markdown: elements.editor.value });
+        postToHost({
+          type: "render-markdown",
+          requestId,
+          markdown: elements.editor.value
+        });
       }
 
       function syncPaperSettings() {
@@ -1311,6 +1546,68 @@
         elements.exportButtonText.textContent = text || (isBusy ? "正在生成…" : "导出 PDF");
       }
 
+      async function waitForImage(image, timeoutMs) {
+        if (!image.complete) {
+          await new Promise(resolve => {
+            let settled = false;
+            const finish = () => {
+              if (settled) {
+                return;
+              }
+              settled = true;
+              window.clearTimeout(timer);
+              image.removeEventListener("load", finish);
+              image.removeEventListener("error", finish);
+              resolve();
+            };
+            const timer = window.setTimeout(finish, timeoutMs);
+            image.addEventListener("load", finish, { once: true });
+            image.addEventListener("error", finish, { once: true });
+          });
+        }
+
+        if (!image.complete || image.naturalWidth === 0) {
+          return false;
+        }
+
+        if (typeof image.decode === "function") {
+          try {
+            await Promise.race([
+              image.decode(),
+              new Promise((_, reject) =>
+                window.setTimeout(() => reject(new Error("图片解码超时")), timeoutMs))
+            ]);
+          } catch (_) {
+            return image.complete && image.naturalWidth > 0;
+          }
+        }
+
+        return true;
+      }
+
+      async function waitForPreviewAssets() {
+        const images = Array.from(elements.preview.querySelectorAll("img"));
+        setExportBusy(true, images.length ? `正在加载图片（${images.length}）…` : "正在准备页面…");
+
+        const results = await Promise.all(images.map(image => waitForImage(image, 15000)));
+        if (document.fonts && document.fonts.ready) {
+          await document.fonts.ready;
+        }
+        await new Promise(resolve => window.requestAnimationFrame(resolve));
+        await new Promise(resolve => window.requestAnimationFrame(resolve));
+
+        return results.filter(loaded => !loaded).length;
+      }
+
+      function finishExportState() {
+        state.pendingExportRequestId = 0;
+        state.exportInProgress = false;
+        if (state.renderAfterExport) {
+          state.renderAfterExport = false;
+          requestRender(false);
+        }
+      }
+
       function showToast(message, kind = "success") {
         window.clearTimeout(state.toastTimer);
         elements.toast.textContent = message;
@@ -1335,7 +1632,7 @@
         }
       }
 
-      function handleHostMessage(event) {
+      async function handleHostMessage(event) {
         const message = event.data || {};
 
         switch (message.type) {
@@ -1353,29 +1650,38 @@
             showToast("文稿已载入");
             break;
           case "render-result":
+            if (message.requestId !== state.latestRenderRequestId &&
+                message.requestId !== state.pendingExportRequestId) {
+              break;
+            }
             elements.preview.innerHTML = message.html || '<div class="empty-preview">文稿为空</div>';
-            if (state.pendingExport) {
-              state.pendingExport = false;
+            if (message.requestId === state.pendingExportRequestId) {
+              state.pendingExportRequestId = 0;
+              const failedImages = await waitForPreviewAssets();
               postToHost({
                 type: "export-pdf",
                 paper: elements.paperSelect.value,
                 landscape: elements.orientation.value === "landscape",
-                margin: elements.margin.value
+                margin: elements.margin.value,
+                failedImages
               });
             }
             break;
           case "export-state":
             setExportBusy(Boolean(message.busy), message.busy ? message.message : "导出 PDF");
             if (message.cancelled) {
-              state.pendingExport = false;
+              finishExportState();
               break;
             }
             if (message.message && !message.busy) {
               showToast(message.message, message.success ? "success" : "error");
             }
+            if (!message.busy) {
+              finishExportState();
+            }
             break;
           case "error":
-            state.pendingExport = false;
+            finishExportState();
             setExportBusy(false);
             showToast(message.message || "发生了未知错误。", "error");
             break;
