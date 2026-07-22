@@ -86,10 +86,10 @@ public partial class MainWindow : Window
                     await SelectMarkdownFileAsync();
                     break;
                 case "import-content":
-                    ImportDroppedDocument(root);
+                    await ImportDroppedDocumentAsync(root);
                     break;
                 case "render-markdown":
-                    RenderMarkdown(root);
+                    await RenderMarkdownAsync(root);
                     break;
                 case "export-pdf":
                     await ExportPdfAsync(root);
@@ -120,7 +120,7 @@ public partial class MainWindow : Window
         var markdown = await File.ReadAllTextAsync(dialog.FileName);
         _sourcePath = dialog.FileName;
         _sourceName = Path.GetFileName(dialog.FileName);
-        var html = _renderer.Render(markdown, _sourcePath);
+        var html = await _renderer.RenderAsync(markdown, _sourcePath);
 
         PostMessage(new
         {
@@ -132,7 +132,7 @@ public partial class MainWindow : Window
         });
     }
 
-    private void ImportDroppedDocument(JsonElement root)
+    private async Task ImportDroppedDocumentAsync(JsonElement root)
     {
         var markdown = AppMessage.GetString(root, "markdown") ?? string.Empty;
         var suppliedName = AppMessage.GetString(root, "name");
@@ -146,23 +146,26 @@ public partial class MainWindow : Window
             name = _sourceName,
             path = (string?)null,
             markdown,
-            html = _renderer.Render(markdown, null)
+            html = await _renderer.RenderAsync(markdown, null)
         });
     }
 
-    private void RenderMarkdown(JsonElement root)
+    private async Task RenderMarkdownAsync(JsonElement root)
     {
         var markdown = AppMessage.GetString(root, "markdown") ?? string.Empty;
+        var requestId = AppMessage.GetInt32(root, "requestId");
         PostMessage(new
         {
             type = "render-result",
-            html = _renderer.Render(markdown, _sourcePath)
+            requestId,
+            html = await _renderer.RenderAsync(markdown, _sourcePath)
         });
     }
 
     private async Task ExportPdfAsync(JsonElement root)
     {
         var outputName = Path.ChangeExtension(_sourceName, ".pdf");
+        var failedImages = AppMessage.GetInt32(root, "failedImages");
         var dialog = new SaveFileDialog
         {
             Title = "导出 PDF",
@@ -217,7 +220,9 @@ public partial class MainWindow : Window
                 type = "export-state",
                 busy = false,
                 success = true,
-                message = "PDF 已生成",
+                message = failedImages > 0
+                    ? $"PDF 已生成，但有 {failedImages} 张图片加载失败。"
+                    : "PDF 已生成",
                 path = dialog.FileName
             }
             : new

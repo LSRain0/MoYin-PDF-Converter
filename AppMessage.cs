@@ -18,4 +18,13 @@ internal static class AppMessage
             ? value.GetBoolean()
             : fallback;
     }
+
+    public static int GetInt32(JsonElement root, string name, int fallback = 0)
+    {
+        return root.TryGetProperty(name, out var value) &&
+               value.ValueKind == JsonValueKind.Number &&
+               value.TryGetInt32(out var result)
+            ? result
+            : fallback;
+    }
 }
