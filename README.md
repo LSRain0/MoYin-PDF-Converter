@@ -19,7 +19,7 @@
 - [.NET 8 SDK](https://dotnet.microsoft.com/download/dotnet/8.0)（仅开发和构建时需要）
 - Microsoft Edge WebView2 Runtime（Windows 10/11 通常已安装）
 
-> 轻量发布版依赖目标电脑上的 .NET 8 Desktop Runtime。若希望目标电脑无需安装 .NET，可使用下方的完全独立发布命令，但 EXE 会明显增大。
+默认发布产物是自包含压缩单文件，目标电脑无需安装 .NET Desktop Runtime，但仍需具备 WebView2 Runtime。
 
 ## 开发运行
 
@@ -34,7 +34,7 @@ dotnet run
 .\build.ps1
 ```
 
-## 生成轻量单文件 EXE
+## 生成自包含压缩单文件 EXE
 
 ```powershell
 .\publish.ps1
@@ -46,21 +46,7 @@ dotnet run
 dist\InkstonePdf.exe
 ```
 
-目标电脑需要安装 .NET 8 Desktop Runtime 和 WebView2 Runtime。
-
-## 生成完全独立的 EXE
-
-```powershell
-dotnet publish .\InkstonePdf.csproj `
-  -c Release `
-  -r win-x64 `
-  --self-contained true `
-  -p:PublishSingleFile=true `
-  -p:IncludeNativeLibrariesForSelfExtract=true `
-  -o .\publish-standalone
-```
-
-完全独立版不依赖目标电脑的 .NET Runtime，但仍使用系统 WebView2；文件体积会比轻量版大得多。
+该 EXE 已包含 .NET 8 Desktop Runtime，并启用单文件压缩。目标电脑不需要另行安装 .NET，但仍使用系统 WebView2；Windows 10/11 通常已经安装 WebView2 Runtime。
 
 ## 项目结构
 
@@ -73,7 +59,7 @@ MarkdownDocumentRenderer.cs Markdown 解析与本地图片嵌入
 AppMessage.cs               前后端消息读取辅助
 web/index.html              内嵌的完整 HTML 界面
 build.ps1                   开发构建脚本
-publish.ps1                 轻量单文件发布脚本
+publish.ps1                 自包含压缩单文件发布脚本
 ```
 
 ## 当前边界
