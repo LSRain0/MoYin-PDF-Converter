@@ -103,17 +103,11 @@
     .brand-mark {
       width: 38px;
       height: 38px;
-      display: grid;
-      place-items: center;
+      display: block;
       flex: 0 0 auto;
-      color: #fff8ee;
-      background: var(--seal);
-      border-radius: 4px 4px 7px 4px;
+      object-fit: cover;
+      border-radius: 8px;
       box-shadow: 0 5px 12px rgba(143, 46, 32, 0.2);
-      font-family: var(--serif);
-      font-weight: 700;
-      font-size: 19px;
-      transform: rotate(-1.5deg);
     }
 
     .brand-name {
@@ -1262,7 +1256,7 @@
   <div class="app" id="app">
     <header class="app-header">
       <div class="brand">
-        <div class="brand-mark" aria-hidden="true">墨</div>
+        <img class="brand-mark" src="__INKSTONE_BRAND_LOGO__" alt="" aria-hidden="true">
         <div class="brand-name">
           <strong>墨印</strong>
           <span>Markdown → PDF Atelier</span>
