@@ -7,3 +7,6 @@ tmp/
 *.user
 *.suo
 *.log
+native/generated/
+native/obj/
+native/build/

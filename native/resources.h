@@ -1,0 +1,7 @@
+#pragma once
+
+#define IDI_INKSTONE_PDF 101
+#define IDR_WEB_UI 201
+#define IDR_MARKED_JS 202
+#define IDR_DOMPURIFY_JS 203
+#define IDR_WEBVIEW2_LOADER 204

@@ -1462,6 +1462,7 @@
         pendingExportRequestId: 0,
         exportInProgress: false,
         renderAfterExport: false,
+        assetsMapped: false,
         zoom: 0.72,
         toastTimer: 0
       };
@@ -1473,6 +1474,68 @@
         }
         showToast("当前页面需要从墨印桌面程序中打开。", "error");
         return false;
+      }
+
+      function encodeUtf8Base64(value) {
+        const bytes = new TextEncoder().encode(value || "");
+        let binary = "";
+        for (const byte of bytes) {
+          binary += String.fromCharCode(byte);
+        }
+        return window.btoa(binary);
+      }
+
+      function decodeUtf8Base64(value) {
+        if (!value) {
+          return "";
+        }
+        const binary = window.atob(value);
+        const bytes = Uint8Array.from(binary, character => character.charCodeAt(0));
+        return new TextDecoder().decode(bytes);
+      }
+
+      function mapRelativeImageSources(container) {
+        if (!state.assetsMapped) {
+          return;
+        }
+
+        for (const image of container.querySelectorAll("img[src]")) {
+          const source = image.getAttribute("src") || "";
+          if (!source ||
+              /^(?:data:|blob:|https?:|\/\/|#)/i.test(source)) {
+            continue;
+          }
+
+          const isWindowsPath = /^(?:[a-z]:[\\/]|\\\\)/i.test(source);
+          const isFileUrl = /^file:/i.test(source);
+          const hasOtherScheme = /^[a-z][a-z0-9+.-]*:/i.test(source);
+          if (hasOtherScheme && !isWindowsPath && !isFileUrl) {
+            continue;
+          }
+
+          image.setAttribute(
+            "src",
+            `https://md-assets.local/image?path=${encodeURIComponent(source)}`
+          );
+        }
+      }
+
+      function renderMarkdown(markdown) {
+        if (!window.marked || !window.DOMPurify) {
+          throw new Error("Markdown 渲染组件尚未就绪。");
+        }
+
+        const rendered = window.marked.parse(markdown || "", {
+          gfm: true,
+          breaks: false
+        });
+        const sanitized = window.DOMPurify.sanitize(rendered, {
+          USE_PROFILES: { html: true }
+        });
+        const container = document.createElement("div");
+        container.innerHTML = sanitized;
+        mapRelativeImageSources(container);
+        return container.innerHTML;
       }
 
       function updateDocumentName(name) {
@@ -1496,7 +1559,7 @@
         state.renderTimer = window.setTimeout(() => requestRender(false), 260);
       }
 
-      function requestRender(forExport) {
+      async function requestRender(forExport) {
         window.clearTimeout(state.renderTimer);
         if (!forExport && state.exportInProgress) {
           state.renderAfterExport = true;
@@ -1509,11 +1572,31 @@
           state.exportInProgress = true;
           setExportBusy(true, "准备排版…");
         }
-        postToHost({
-          type: "render-markdown",
-          requestId,
-          markdown: elements.editor.value
-        });
+
+        try {
+          const html = renderMarkdown(elements.editor.value);
+          if (requestId !== state.latestRenderRequestId &&
+              requestId !== state.pendingExportRequestId) {
+            return;
+          }
+          elements.preview.innerHTML = html || '<div class="empty-preview">文稿为空</div>';
+
+          if (forExport) {
+            state.pendingExportRequestId = 0;
+            const failedImages = await waitForPreviewAssets();
+            postToHost({
+              type: "export-pdf",
+              paper: elements.paperSelect.value,
+              landscape: elements.orientation.value === "landscape",
+              margin: elements.margin.value,
+              failedImages
+            });
+          }
+        } catch (error) {
+          finishExportState();
+          setExportBusy(false);
+          showToast(error.message || "Markdown 渲染失败。", "error");
+        }
       }
 
       function syncPaperSettings() {
@@ -1626,14 +1709,74 @@
 
         try {
           const markdown = await file.text();
-          postToHost({ type: "import-content", name: file.name, markdown });
+          state.assetsMapped = false;
+          updateDocumentName(file.name);
+          elements.editor.value = markdown;
+          updateCount();
+          postToHost({
+            type: "set-document-name",
+            nameBase64: encodeUtf8Base64(file.name)
+          });
+          await requestRender(false);
+          showToast("文稿已载入");
         } catch (error) {
           showToast(`文件读取失败：${error.message}`, "error");
         }
       }
 
+      async function handlePackedHostMessage(message) {
+        const fields = message.split("|");
+        switch (fields[0]) {
+          case "host-ready":
+            state.hostReady = true;
+            elements.hostStatus.classList.add("ready");
+            elements.hostStatusText.textContent = "本地转换器已就绪";
+            await requestRender(false);
+            break;
+          case "document-loaded": {
+            const name = decodeUtf8Base64(fields[1]);
+            const markdown = decodeUtf8Base64(fields[2]);
+            state.assetsMapped = fields[3] === "1";
+            updateDocumentName(name);
+            elements.editor.value = markdown;
+            updateCount();
+            await requestRender(false);
+            showToast("文稿已载入");
+            break;
+          }
+          case "export-state": {
+            const busy = fields[1] === "1";
+            const success = fields[2] === "1";
+            const cancelled = fields[3] === "1";
+            const statusMessage = decodeUtf8Base64(fields[4]);
+            setExportBusy(busy, busy ? statusMessage : "导出 PDF");
+            if (cancelled) {
+              finishExportState();
+              break;
+            }
+            if (statusMessage && !busy) {
+              showToast(statusMessage, success ? "success" : "error");
+            }
+            if (!busy) {
+              finishExportState();
+            }
+            break;
+          }
+          case "error":
+            finishExportState();
+            setExportBusy(false);
+            showToast(decodeUtf8Base64(fields[1]) || "发生了未知错误。", "error");
+            break;
+        }
+      }
+
       async function handleHostMessage(event) {
         const message = event.data || {};
+
+        if (typeof message === "string") {
+          await handlePackedHostMessage(message);
+          return;
+        }
 
         switch (message.type) {
           case "host-ready":
@@ -1643,6 +1786,7 @@
             requestRender(false);
             break;
           case "document-loaded":
+            state.assetsMapped = Boolean(message.path);
             updateDocumentName(message.name);
             elements.editor.value = message.markdown || "";
             elements.preview.innerHTML = message.html || '<div class="empty-preview">文稿为空</div>';
