@@ -17,8 +17,9 @@ if (-not $installedSdks) {
 dotnet publish $projectPath `
     --configuration Release `
     --runtime win-x64 `
-    --self-contained false `
+    --self-contained true `
     -p:PublishSingleFile=true `
+    -p:EnableCompressionInSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     --output $OutputDirectory
 
