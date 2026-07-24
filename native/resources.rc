@@ -1,0 +1,7 @@
+#include "resources.h"
+
+IDI_INKSTONE_PDF ICON "../Assets/InkstonePdf.ico"
+IDR_WEB_UI RCDATA "../web/index.html"
+IDR_MARKED_JS RCDATA "vendor/marked.umd.js"
+IDR_DOMPURIFY_JS RCDATA "vendor/purify.min.js"
+IDR_WEBVIEW2_LOADER RCDATA "generated/WebView2Loader.dll"
