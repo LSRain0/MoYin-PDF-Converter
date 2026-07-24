@@ -834,11 +834,23 @@ public:
         windowClass.style = CS_HREDRAW | CS_VREDRAW;
         windowClass.lpfnWndProc = WindowProcedure;
         windowClass.hInstance = instance_;
-        windowClass.hIcon = LoadIconW(instance_, MAKEINTRESOURCEW(IDI_INKSTONE_PDF));
+        windowClass.hIcon = static_cast<HICON>(LoadImageW(
+            instance_,
+            MAKEINTRESOURCEW(IDI_INKSTONE_PDF),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXICON),
+            GetSystemMetrics(SM_CYICON),
+            LR_DEFAULTCOLOR | LR_SHARED));
         windowClass.hCursor = LoadCursorW(nullptr, IDC_ARROW);
         windowClass.hbrBackground = reinterpret_cast<HBRUSH>(COLOR_WINDOW + 1);
         windowClass.lpszClassName = kWindowClassName;
-        windowClass.hIconSm = windowClass.hIcon;
+        windowClass.hIconSm = static_cast<HICON>(LoadImageW(
+            instance_,
+            MAKEINTRESOURCEW(IDI_INKSTONE_PDF),
+            IMAGE_ICON,
+            GetSystemMetrics(SM_CXSMICON),
+            GetSystemMetrics(SM_CYSMICON),
+            LR_DEFAULTCOLOR | LR_SHARED));
 
         if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         {
@@ -875,6 +887,8 @@ public:
             return false;
         }
 
+        SendMessageW(window_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(windowClass.hIcon));
+        SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(windowClass.hIconSm));
         ShowWindow(window_, SW_SHOW);
         UpdateWindow(window_);
         return InitializeWebView();
@@ -1138,7 +1152,27 @@ private:
                     return scriptResult;
                 }
 
-                const std::wstring page = Utf8ToWide(LoadTextResource(IDR_WEB_UI));
+                std::string pageSource = LoadTextResource(IDR_WEB_UI);
+                const auto brandLogo = LoadBinaryResource(IDR_BRAND_LOGO);
+                constexpr std::string_view brandLogoToken = "__INKSTONE_BRAND_LOGO__";
+                const std::size_t brandLogoPosition = pageSource.find(brandLogoToken);
+                if (brandLogo.empty() || brandLogoPosition == std::string::npos)
+                {
+                    ShowStartupError(L"无法载入内嵌品牌图标。");
+                    return E_FAIL;
+                }
+
+                const std::string brandLogoData =
+                    "data:image/png;base64," +
+                    Base64Encode(std::string_view(
+                        reinterpret_cast<const char*>(brandLogo.data()),
+                        brandLogo.size()));
+                pageSource.replace(
+                    brandLogoPosition,
+                    brandLogoToken.size(),
+                    brandLogoData);
+
+                const std::wstring page = Utf8ToWide(pageSource);
                 if (page.empty())
                 {
                     ShowStartupError(L"无法载入内嵌应用界面。");
