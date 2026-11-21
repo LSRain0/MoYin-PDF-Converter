@@ -43,7 +43,34 @@ function parsePackedHostMessage(raw) {
   const type = (fields[0] || "").trim();
   switch (type) {
     case "host-ready":
+      if (fields.length >= 2 && fields[1] === "cli") {
+        return { kind: "host-ready", cli: true };
+      }
       return { kind: "host-ready" };
+    case "cli-job":
+      if (fields.length < 5) {
+        return invalidHostMessage();
+      }
+      let options = null;
+      try {
+        options = JSON.parse(decodeUtf8Base64(fields[2] || ""));
+      } catch (error) {
+        return invalidHostMessage();
+      }
+      if (!options || typeof options !== "object" || Array.isArray(options)) {
+        return invalidHostMessage();
+      }
+      const jobId = Number.parseInt(fields[1], 10);
+      if (!Number.isInteger(jobId) || jobId < 0) {
+        return invalidHostMessage();
+      }
+      return {
+        kind: "cli-job",
+        jobId,
+        options,
+        name: decodeUtf8Base64(fields[3] || ""),
+        markdown: decodeUtf8Base64(fields[4] || "")
+      };
     case "drop-hover":
       if (fields.length < 2 || !bit(fields[1])) {
         return invalidHostMessage();

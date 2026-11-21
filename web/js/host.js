@@ -40,8 +40,13 @@ async function applyParsedHostMessage(parsed) {
   switch (parsed.kind) {
     case "host-ready":
       state.hostReady = true;
+      state.cliMode = Boolean(parsed.cli);
       elements.hostStatus.classList.add("ready");
       elements.hostStatusText.textContent = "本地转换器已就绪";
+      if (state.cliMode) {
+        // CLI 模式不渲染欢迎稿，等 cli-job 到达。
+        break;
+      }
       await requestRender(false);
       break;
     case "drop-hover":
@@ -70,6 +75,9 @@ async function applyParsedHostMessage(parsed) {
     case "export-state":
       applyExportState(parsed);
       break;
+    case "cli-job":
+      await runCliJob(parsed);
+      break;
     case "error": {
       const errorMessage = parsed.message || "发生了未知错误。";
       finishExportState();
@@ -89,4 +97,36 @@ async function applyParsedHostMessage(parsed) {
 
 async function handleHostMessage(event) {
   await applyParsedHostMessage(parseHostMessage(event ? event.data : null));
+}
+
+// 无界面转换任务：应用排版选项，载入文稿，走与界面导出相同的渲染管线。
+// 非法取值由宿主在参数解析阶段拒绝，这里不再二次校验。
+async function runCliJob(job) {
+  const options = job && job.options ? job.options : {};
+  state.cliMode = true;
+  state.cliJobId = Number.isInteger(job && job.jobId) ? job.jobId : 0;
+  state.assetsMapped = true;
+
+  if (options.theme) {
+    elements.theme.value = options.theme;
+  }
+  if (options.paper) {
+    elements.paperSelect.value = options.paper;
+  }
+  if (options.orientation) {
+    elements.orientation.value = options.orientation;
+  }
+  if (options.margin) {
+    elements.margin.value = options.margin;
+  }
+  if (options.accent) {
+    elements.paper.style.setProperty("--doc-accent", options.accent);
+  }
+  syncPaperSettings();
+
+  updateDocumentName(job && job.name ? job.name : "未命名.md");
+  elements.editor.value = (job && job.markdown) || "";
+  updateCount();
+
+  await requestRender(true);
 }

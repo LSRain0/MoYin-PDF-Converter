@@ -70,6 +70,8 @@ const elements = {
 
 const state = {
   hostReady: false,
+  cliMode: false,
+  cliJobId: 0,
   renderTimer: 0,
   deferredMermaidTimer: 0,
   fitFrame: 0,

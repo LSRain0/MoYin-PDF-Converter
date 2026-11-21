@@ -27,6 +27,37 @@ constexpr wchar_t kWindowClassName[] = L"InkstonePdfNativeWindow";
 constexpr wchar_t kWindowTitle[] = L"墨印 · Markdown 转 PDF";
 constexpr wchar_t kWebView2Version[] = L"1.0.4078.44";
 
+void WriteHeadlessError(const std::wstring& message)
+{
+    const std::filesystem::path path =
+        std::filesystem::temp_directory_path() / L"inkstone-headless-error.txt";
+    HANDLE file = CreateFileW(
+        path.c_str(),
+        GENERIC_WRITE,
+        FILE_SHARE_READ,
+        nullptr,
+        CREATE_ALWAYS,
+        FILE_ATTRIBUTE_NORMAL,
+        nullptr);
+    if (file != INVALID_HANDLE_VALUE)
+    {
+        DWORD written = 0;
+        const wchar_t bom = 0xFEFF;
+        WriteFile(file, &bom, sizeof(bom), &written, nullptr);
+        if (!message.empty())
+        {
+            WriteFile(
+                file,
+                message.c_str(),
+                static_cast<DWORD>(message.size() * sizeof(wchar_t)),
+                &written,
+                nullptr);
+        }
+        CloseHandle(file);
+    }
+    ExitProcess(5);
+}
+
 template <typename T>
 class ComPtr
 {
@@ -955,7 +986,8 @@ int JsonIntegerValue(const std::wstring& json, std::wstring_view key)
 class NativeApplication
 {
 public:
-    explicit NativeApplication(HINSTANCE instance) : instance_(instance)
+    explicit NativeApplication(HINSTANCE instance)
+        : instance_(instance)
     {
     }
 
@@ -999,6 +1031,29 @@ public:
         if (!RegisterClassExW(&windowClass) && GetLastError() != ERROR_CLASS_ALREADY_EXISTS)
         {
             return false;
+        }
+
+        if (headless_)
+        {
+            // 阶段 0/3：从不显示的 POPUP 窗口，不注册拖放，不设图标。
+            window_ = CreateWindowExW(
+                WS_EX_NOACTIVATE,
+                kWindowClassName,
+                kWindowTitle,
+                WS_POPUP,
+                0,
+                0,
+                1280,
+                900,
+                nullptr,
+                nullptr,
+                instance_,
+                this);
+            if (!window_)
+            {
+                return false;
+            }
+            return InitializeWebView();
         }
 
         RECT windowRectangle{0, 0, 1360, 860};
@@ -1162,9 +1217,25 @@ private:
         const std::filesystem::path userDataDirectory =
             std::filesystem::path(localAppData) /
             L"InkstonePdf" /
-            L"WebView2";
+            (headless_ ? L"WebView2-Cli" : L"WebView2");
         std::error_code directoryError;
         std::filesystem::create_directories(userDataDirectory, directoryError);
+
+        if (headless_)
+        {
+            // 阶段 0 验证：浏览器参数由环境变量注入，便于逐层测试第 4.3 节的措施。
+            wchar_t browserArguments[4096] = {};
+            const DWORD length = GetEnvironmentVariableW(
+                L"INKSTONE_BROWSER_ARGS",
+                browserArguments,
+                static_cast<DWORD>(std::size(browserArguments)));
+            if (length > 0 && length < std::size(browserArguments))
+            {
+                SetEnvironmentVariableW(
+                    L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                    browserArguments);
+            }
+        }
 
         auto* handler = new EnvironmentCompletedHandler(
             [this](HRESULT result, ICoreWebView2Environment* environment) {
@@ -1402,12 +1473,19 @@ private:
         if (type == L"ready")
         {
             pageReady_ = true;
-            PostString(L"host-ready");
-            if (!pendingOpenPath_.empty())
+            if (headless_)
             {
-                const std::filesystem::path pending(pendingOpenPath_);
-                pendingOpenPath_.clear();
-                OpenMarkdownDocument(pending);
+                PostString(L"host-ready|cli");
+            }
+            else
+            {
+                PostString(L"host-ready");
+                if (!pendingOpenPath_.empty())
+                {
+                    const std::filesystem::path pending(pendingOpenPath_);
+                    pendingOpenPath_.clear();
+                    OpenMarkdownDocument(pending);
+                }
             }
         }
         else if (type == L"select-file")
@@ -1571,7 +1649,7 @@ private:
         return output;
     }
 
-    static std::wstring DecodePercentEncodedUtf8(std::wstring_view encoded)
+    static std::wstring DecodePercentEncodedUtf8Once(std::wstring_view encoded)
     {
         const auto hexValue = [](wchar_t character) -> int {
             if (character >= L'0' && character <= L'9')
@@ -1609,6 +1687,24 @@ private:
             bytes += WideToUtf8(character);
         }
         return Utf8ToWide(bytes);
+    }
+
+    // Chromium 会把 query 里的 % 再编码成 %25，一次解码只能得到 %E5…。
+    // 循环解码到稳定，ASCII 路径第一遍即返回原值，不受影响。
+    static std::wstring DecodePercentEncodedUtf8(std::wstring_view encoded)
+    {
+        std::wstring current(encoded);
+        for (int pass = 0; pass < 4; ++pass)
+        {
+            const std::wstring next = DecodePercentEncodedUtf8Once(
+                std::wstring_view(current));
+            if (next == current)
+            {
+                break;
+            }
+            current = next;
+        }
+        return current;
     }
 
     std::filesystem::path ResolveLocalImagePath(
@@ -1894,6 +1990,35 @@ private:
             return;
         }
 
+        const bool landscape = JsonBooleanValue(message, L"landscape");
+        const std::wstring paper = JsonStringValue(message, L"paper");
+        const std::wstring marginName = JsonStringValue(message, L"margin");
+        const int failedImages = JsonIntegerValue(message, L"failedImages");
+
+        PrintPdfTo(
+            std::wstring(pathBuffer.data()),
+            landscape,
+            paper,
+            marginName,
+            failedImages,
+            0,
+            0,
+            0);
+    }
+
+    // 公共打印路径：界面与 CLI 共用。先写临时文件，成功后原子替换，
+    // 目标被占用或失败时不留下半截文件。
+    void PrintPdfTo(
+        const std::wstring& outputPath,
+        bool landscape,
+        const std::wstring& paper,
+        const std::wstring& marginName,
+        int failedImages,
+        int failedFormulas,
+        int failedDiagrams,
+        int jobId,
+        const std::function<void(bool, const std::wstring&)>& completion = {})
+    {
         ComPtr<ICoreWebView2Environment6> environment6;
         ComPtr<ICoreWebView2_7> webView7;
         ComPtr<ICoreWebView2PrintSettings> settings;
@@ -1908,14 +2033,16 @@ private:
             FAILED(environment6->CreatePrintSettings(settings.Put())) ||
             !settings)
         {
-            PostError(L"当前 WebView2 Runtime 不支持 PDF 导出，请更新后重试。");
+            if (completion)
+            {
+                completion(false, L"当前 WebView2 Runtime 不支持 PDF 导出。");
+            }
+            else
+            {
+                PostError(L"当前 WebView2 Runtime 不支持 PDF 导出，请更新后重试。");
+            }
             return;
         }
-
-        const bool landscape = JsonBooleanValue(message, L"landscape");
-        const std::wstring paper = JsonStringValue(message, L"paper");
-        const std::wstring marginName = JsonStringValue(message, L"margin");
-        const int failedImages = JsonIntegerValue(message, L"failedImages");
 
         settings->put_Orientation(
             landscape
@@ -1946,43 +2073,92 @@ private:
         settings->put_MarginLeft(margin);
         settings->put_MarginRight(margin);
 
-        const std::wstring outputPath(pathBuffer.data());
-        PostExportState(true, false, false, L"正在写入 PDF…", outputPath, L"writing");
+        const std::filesystem::path temporaryPath =
+            std::filesystem::path(outputPath).concat(L".inkstone-tmp");
+        std::error_code removeError;
+        std::filesystem::remove(temporaryPath, removeError);
 
-        const auto posted = std::make_shared<std::atomic<bool>>(false);
-        const auto finish = [this, failedImages, outputPath, posted](
-                                HRESULT printResult,
-                                BOOL printed) {
-            if (posted->exchange(true))
+        const auto reported = std::make_shared<std::atomic<bool>>(false);
+        const auto finish = [this, outputPath, temporaryPath, failedImages,
+                             failedFormulas, failedDiagrams, jobId, completion,
+                             reported](HRESULT printResult, BOOL printed) {
+            if (reported->exchange(true))
             {
                 return;
             }
+
             if (SUCCEEDED(printResult) && printed)
             {
-                const bool partial = failedImages > 0;
-                const std::wstring messageText = partial
-                    ? L"PDF 已生成，但有 " + std::to_wstring(failedImages) +
-                          L" 张图片未能加载。文件：" + outputPath
-                    : L"PDF 已生成：" + outputPath;
-                lastExportPath_ = outputPath;
-                lastExportSucceeded_ = true;
+                if (!MoveFileExW(
+                        temporaryPath.c_str(),
+                        outputPath.c_str(),
+                        MOVEFILE_REPLACE_EXISTING))
+                {
+                    std::error_code cleanup;
+                    std::filesystem::remove(temporaryPath, cleanup);
+                    if (completion)
+                    {
+                        completion(false, L"输出写入失败，目标文件可能被占用。");
+                    }
+                    else
+                    {
+                        PostExportState(
+                            false, false, false,
+                            L"PDF 生成失败，无法写入目标文件。", L"", L"failed");
+                    }
+                    return;
+                }
+            }
+            else
+            {
+                std::error_code cleanup;
+                std::filesystem::remove(temporaryPath, cleanup);
+            }
+
+            if (!completion)
+            {
+                const bool partial = failedImages + failedFormulas +
+                                     failedDiagrams > 0;
+                const std::wstring messageText = SUCCEEDED(printResult) && printed
+                    ? (partial
+                        ? L"PDF 已生成，但有 " + std::to_wstring(
+                              failedImages + failedFormulas + failedDiagrams) +
+                              L" 项内容未能加载。文件：" + outputPath
+                        : L"PDF 已生成：" + outputPath)
+                    : (FAILED(printResult)
+                        ? L"PDF 生成失败（" + FormatError(printResult) +
+                              L"）。请检查输出路径是否可写后重试。"
+                        : L"PDF 生成失败，打印未完成。请检查输出路径后重试。");
+                lastExportPath_ = (SUCCEEDED(printResult) && printed)
+                    ? outputPath
+                    : std::wstring();
+                lastExportSucceeded_ = SUCCEEDED(printResult) && printed;
                 PostExportState(
                     false,
-                    true,
+                    SUCCEEDED(printResult) && printed,
                     false,
                     messageText,
-                    outputPath,
-                    partial ? L"partial" : L"success");
+                    lastExportPath_,
+                    SUCCEEDED(printResult) && printed
+                        ? (partial ? L"partial" : L"success")
+                        : L"failed");
                 return;
             }
 
-            lastExportPath_.clear();
-            lastExportSucceeded_ = false;
-            const std::wstring messageText = FAILED(printResult)
-                ? L"PDF 生成失败（" + FormatError(printResult) +
-                      L"）。请检查输出路径是否可写后重试。"
-                : L"PDF 生成失败，打印未完成。请检查输出路径后重试。";
-            PostExportState(false, false, false, messageText, L"", L"failed");
+            if (SUCCEEDED(printResult) && printed)
+            {
+                const bool partial = failedImages + failedFormulas +
+                                     failedDiagrams > 0;
+                completion(true, partial ? L"partial" : L"success");
+            }
+            else
+            {
+                completion(
+                    false,
+                    FAILED(printResult)
+                        ? FormatError(printResult)
+                        : L"打印未完成。");
+            }
         };
 
         auto* handler = new PrintCompletedHandler(
@@ -1991,7 +2167,7 @@ private:
                 return S_OK;
             });
         const HRESULT printResult =
-            webView7->PrintToPdf(outputPath.c_str(), settings.Get(), handler);
+            webView7->PrintToPdf(temporaryPath.c_str(), settings.Get(), handler);
         handler->Release();
 
         if (FAILED(printResult))
@@ -2237,6 +2413,10 @@ private:
 
     void ShowStartupError(const std::wstring& message)
     {
+        if (headless_)
+        {
+            WriteHeadlessError(message);
+        }
         MessageBoxW(
             window_,
             message.c_str(),
@@ -2261,6 +2441,7 @@ private:
     ULONGLONG lastOpenedTick_ = 0;
     bool pageReady_ = false;
     bool lastExportSucceeded_ = false;
+    bool headless_ = false;
     bool dropHover_ = false;
     bool externalDropSuppressed_ = false;
     FileDropTarget* dropTarget_ = nullptr;

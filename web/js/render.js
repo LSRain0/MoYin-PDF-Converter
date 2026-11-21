@@ -418,7 +418,7 @@ async function requestRender(forExport, options) {
     if (renderResult.failedFormulas > 0) {
       unrendered.push(`${renderResult.failedFormulas} 个公式`);
     }
-    if (unrendered.length) {
+    if (unrendered.length && !state.cliMode) {
       showToast(`${unrendered.join("、")}未能渲染，已保留源码。`, "error");
     }
 
@@ -432,10 +432,13 @@ async function requestRender(forExport, options) {
       setExportBusy(true, "正在写入 PDF…");
       const posted = postToHost({
         type: "export-pdf",
+        jobId: state.cliJobId || 0,
         paper: elements.paperSelect.value,
         landscape: elements.orientation.value === "landscape",
         margin: elements.margin.value,
-        failedImages
+        failedImages,
+        failedFormulas: renderResult.failedFormulas || 0,
+        failedDiagrams: renderResult.failedDiagrams || 0
       });
       if (!posted) {
         finishExportState();
@@ -445,6 +448,15 @@ async function requestRender(forExport, options) {
   } catch (error) {
     finishExportState();
     setExportBusy(false);
+    if (state.cliMode) {
+      // 无界面模式：失败必须回传宿主，只靠提示条会永远挂死。
+      postToHost({
+        type: "export-failed",
+        jobId: state.cliJobId || 0,
+        messageBase64: encodeUtf8Base64(error.message || "Markdown 渲染失败。")
+      });
+      return;
+    }
     setExportStatus(error.message || "Markdown 渲染失败。", "failed");
     showToast(error.message || "Markdown 渲染失败。", "error");
   }
@@ -512,6 +524,25 @@ const katexFontFaces = [
   "1em KaTeX_Size4"
 ];
 
+// 隐藏窗口下 Chromium 可能暂停 rF（阶段 0 实测当前 Runtime 不会，但作为保险）：
+// 与 100 ms 定时器竞速，rAF 不来也能继续。界面模式无可感差异。
+function nextFrame() {
+  return new Promise(resolve => {
+    let settled = false;
+    const finish = () => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      window.clearTimeout(timer);
+      window.cancelAnimationFrame(handle);
+      resolve();
+    };
+    const timer = window.setTimeout(finish, 100);
+    const handle = window.requestAnimationFrame(finish);
+  });
+}
+
 async function waitForPreviewAssets() {
   const images = Array.from(elements.preview.querySelectorAll("img"));
   setExportBusy(true, images.length ? `正在加载图片（${images.length}）…` : "正在准备页面…");
@@ -525,8 +556,8 @@ async function waitForPreviewAssets() {
   if (document.fonts && document.fonts.ready) {
     await document.fonts.ready;
   }
-  await new Promise(resolve => window.requestAnimationFrame(resolve));
-  await new Promise(resolve => window.requestAnimationFrame(resolve));
+  await nextFrame();
+  await nextFrame();
 
   // 字体就绪后公式宽度会变化，打印前重新做一次自适应。
   fitDisplayMath();
