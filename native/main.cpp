@@ -19,7 +19,10 @@
 #include <unordered_set>
 #include <vector>
 
+#include "cli_options.h"
+#include "console_io.h"
 #include "resources.h"
+#include "version.h"
 
 namespace
 {
@@ -2566,6 +2569,46 @@ int WINAPI wWinMain(
     PWSTR,
     int)
 {
+    // CLI-01：命令行分流在初始化 OLE、创建窗口之前完成。
+    // CommandLineToArgvW 的首元素是程序路径，解析器按标准 argv 语义接收其余参数。
+    int argumentCount = 0;
+    PWSTR* argumentList = CommandLineToArgvW(GetCommandLineW(), &argumentCount);
+    std::vector<std::wstring> arguments;
+    if (argumentList)
+    {
+        if (argumentCount > 1)
+        {
+            arguments.assign(argumentList + 1, argumentList + argumentCount);
+        }
+        LocalFree(argumentList);
+    }
+
+    const auto parsed = inkstone::ParseCommandLine(arguments);
+    if (!parsed.ok)
+    {
+        inkstone::AttachConsoleForOutput();
+        const std::wstring& error = parsed.error;
+        const bool punctuated = !error.empty() &&
+            (error.back() == L'。' || error.back() == L'.');
+        inkstone::WriteStdError(
+            error + (punctuated ? L"" : L"。") + L"使用 --help 查看用法。\n");
+        return 2;
+    }
+
+    switch (parsed.invocation.action)
+    {
+    case inkstone::CliAction::Help:
+        inkstone::AttachConsoleForOutput();
+        inkstone::WriteStdOut(inkstone::HelpText());
+        return 0;
+    case inkstone::CliAction::Version:
+        inkstone::AttachConsoleForOutput();
+        inkstone::WriteStdOut(inkstone::VersionText());
+        return 0;
+    default:
+        break;
+    }
+
     const auto setDpiAwareness = reinterpret_cast<BOOL(WINAPI*)(DPI_AWARENESS_CONTEXT)>(
         GetProcAddress(GetModuleHandleW(L"user32.dll"), "SetProcessDpiAwarenessContext"));
     if (setDpiAwareness)

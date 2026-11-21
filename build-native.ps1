@@ -77,6 +77,8 @@ try {
     ) + $optimizationFlags + @(
         "-Igenerated",
         "main.cpp",
+        "cli_options.cpp",
+        "console_io.cpp",
         $resourceObject,
         "-o",
         $outputExecutable,
