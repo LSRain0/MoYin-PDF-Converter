@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cstdint>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <functional>
@@ -29,6 +30,7 @@ namespace
 constexpr wchar_t kWindowClassName[] = L"InkstonePdfNativeWindow";
 constexpr wchar_t kWindowTitle[] = L"墨印 · Markdown 转 PDF";
 constexpr wchar_t kWebView2Version[] = L"1.0.4078.44";
+constexpr UINT_PTR kCliWatchdogTimerId = 0x5750; // 'WP'
 
 void WriteHeadlessError(const std::wstring& message)
 {
@@ -931,6 +933,28 @@ std::wstring PathFromAdditionalObjects(
 
 class NativeApplication;
 
+// CLI-03/05：单次转换的结果记录。status 供 --json 与汇总使用。
+enum class CliStatus
+{
+    Success,
+    Partial, // PDF 已写出但有内容未渲染
+    Failed
+};
+
+struct CliResult
+{
+    std::wstring input;
+    std::wstring output;
+    CliStatus status = CliStatus::Failed;
+    int code = 0;
+    std::wstring message;
+    int failedImages = 0;
+    int failedFormulas = 0;
+    int failedDiagrams = 0;
+    std::uintmax_t bytes = 0;
+    unsigned long long elapsedMs = 0;
+};
+
 class FileDropTarget final : public IDropTarget
 {
 public:
@@ -1018,6 +1042,47 @@ public:
         pendingOpenError_ = message;
     }
 
+    // CLI-03：进入无界面转换模式。调用方需在 CreateMainWindow 之前完成
+    // 预检并给出绝对化后的输入列表；全部输入预检失败时列表为空，
+    // 直接输出汇总退出，不创建 WebView。
+    void StartCli(
+        const inkstone::CliOptions& options,
+        std::vector<std::filesystem::path> inputs,
+        std::vector<CliResult> preflightFailures)
+    {
+        cliMode_ = true;
+        cliOptions_ = options;
+        cliQueue_ = std::move(inputs);
+        cliResults_ = std::move(preflightFailures);
+        cliRunStart_ = GetTickCount64();
+    }
+
+    const std::vector<CliResult>& CliResults() const
+    {
+        return cliResults_;
+    }
+
+    // 预检全部失败时使用：不创建窗口，直接输出汇总并给出退出码。
+    int ReportCliFailures()
+    {
+        PrintCliSummary();
+        int exitCode = 0;
+        for (const auto& result : cliResults_)
+        {
+            if (result.code != 0)
+            {
+                exitCode = result.code;
+                break;
+            }
+        }
+        return exitCode;
+    }
+
+    const inkstone::CliOptions& CliOptions() const
+    {
+        return cliOptions_;
+    }
+
     bool CreateMainWindow()
     {
         WNDCLASSEXW windowClass{};
@@ -1048,9 +1113,11 @@ public:
             return false;
         }
 
-        if (headless_)
+        if (cliMode_)
         {
-            // 阶段 0/3：从不显示的 POPUP 窗口，不注册拖放，不设图标。
+            // CLI-03：从不显示的 POPUP 窗口，不注册拖放，不设图标。
+            // 固定 1280×900 视口，保证隐藏状态下布局测量非零
+            // （Mermaid 的 getBBox 依赖真实布局）。
             window_ = CreateWindowExW(
                 WS_EX_NOACTIVATE,
                 kWindowClassName,
@@ -1182,6 +1249,13 @@ private:
                 SWP_NOACTIVATE | SWP_NOZORDER);
             return 0;
         }
+        case WM_TIMER:
+            if (wParam == kCliWatchdogTimerId)
+            {
+                application->OnCliWatchdog();
+                return 0;
+            }
+            break;
         case WM_DESTROY:
             application->ShutdownFileDrop();
             PostQuitMessage(0);
@@ -1232,24 +1306,21 @@ private:
         const std::filesystem::path userDataDirectory =
             std::filesystem::path(localAppData) /
             L"InkstonePdf" /
-            (headless_ ? L"WebView2-Cli" : L"WebView2");
+            (cliMode_ ? L"WebView2-Cli" : L"WebView2");
         std::error_code directoryError;
         std::filesystem::create_directories(userDataDirectory, directoryError);
 
-        if (headless_)
+        if (cliMode_)
         {
-            // 阶段 0 验证：浏览器参数由环境变量注入，便于逐层测试第 4.3 节的措施。
-            wchar_t browserArguments[4096] = {};
-            const DWORD length = GetEnvironmentVariableW(
-                L"INKSTONE_BROWSER_ARGS",
-                browserArguments,
-                static_cast<DWORD>(std::size(browserArguments)));
-            if (length > 0 && length < std::size(browserArguments))
-            {
-                SetEnvironmentVariableW(
-                    L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
-                    browserArguments);
-            }
+            // 与界面分开的用户数据目录：界面开着时跑 CLI 不会因浏览器参数
+            // 不一致而创建失败（F11）。多个 CLI 进程参数相同，可共用。
+            // 三层参数是隐藏窗口下渲染节流的保险（阶段 0 实测当前
+            // Runtime 不休眠 rAF，保留以防其他环境回退）。
+            SetEnvironmentVariableW(
+                L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS",
+                L"--disable-background-timer-throttling "
+                L"--disable-renderer-backgrounding "
+                L"--disable-backgrounding-occluded-windows");
         }
 
         auto* handler = new EnvironmentCompletedHandler(
@@ -1485,27 +1556,52 @@ private:
         CoTaskMemFree(rawMessage);
         const std::wstring type = JsonStringValue(message, L"type");
 
+        if (cliMode_)
+        {
+            // CLI-03：只处理 ready / export-pdf / export-failed。
+            // select-file、open-dropped-file、reveal-export、
+            // set-document-name 一律忽略（4.6）。
+            if (type == L"ready")
+            {
+                pageReady_ = true;
+                PostString(L"host-ready|cli");
+                StartNextCliTask();
+            }
+            else if (type == L"export-pdf")
+            {
+                // jobId 不匹配的回应一律丢弃，防止超时后的迟到消息
+                // 污染下一个任务。
+                if (JsonIntegerValue(message, L"jobId") == cliJobId_ &&
+                    cliTaskActive_)
+                {
+                    HandleCliExportPdf(message);
+                }
+            }
+            else if (type == L"export-failed")
+            {
+                if (JsonIntegerValue(message, L"jobId") == cliJobId_ &&
+                    cliTaskActive_)
+                {
+                    FinishCliTask(1, L"页面渲染管线失败");
+                }
+            }
+            return S_OK;
+        }
+
         if (type == L"ready")
         {
             pageReady_ = true;
-            if (headless_)
+            PostString(L"host-ready");
+            if (!pendingOpenPath_.empty())
             {
-                PostString(L"host-ready|cli");
+                const std::filesystem::path pending(pendingOpenPath_);
+                pendingOpenPath_.clear();
+                OpenMarkdownDocument(pending);
             }
-            else
+            else if (!pendingOpenError_.empty())
             {
-                PostString(L"host-ready");
-                if (!pendingOpenPath_.empty())
-                {
-                    const std::filesystem::path pending(pendingOpenPath_);
-                    pendingOpenPath_.clear();
-                    OpenMarkdownDocument(pending);
-                }
-                else if (!pendingOpenError_.empty())
-                {
-                    PostError(pendingOpenError_);
-                    pendingOpenError_.clear();
-                }
+                PostError(pendingOpenError_);
+                pendingOpenError_.clear();
             }
         }
         else if (type == L"select-file")
@@ -1960,6 +2056,279 @@ private:
         currentAssetDirectory_ = directory;
     }
 
+    // ---- CLI 运行状态机（4.6） ----
+
+    void StartNextCliTask()
+    {
+        KillTimer(window_, kCliWatchdogTimerId);
+
+        if (cliIndex_ >= cliQueue_.size())
+        {
+            FinishCliRun();
+            return;
+        }
+
+        const std::filesystem::path input = cliQueue_[cliIndex_];
+        std::error_code error;
+        const auto fileSize = std::filesystem::file_size(input, error);
+        if (error || fileSize == 0)
+        {
+            // 空文件也允许转换（页面会显示"文稿为空"），只有不可读算失败。
+            if (error)
+            {
+                AppendCliResult(3, L"输入不可读");
+                ++cliIndex_;
+                StartNextCliTask();
+                return;
+            }
+        }
+
+        const std::string markdown = ReadDocument(input);
+        if (markdown.empty() && fileSize > 0)
+        {
+            AppendCliResult(3, L"输入读取失败");
+            ++cliIndex_;
+            StartNextCliTask();
+            return;
+        }
+
+        SetAssetMapping(input.parent_path().wstring());
+
+        // 强调色名字在宿主侧换成十六进制，页面只认 #rrggbb。
+        const std::wstring accentHex = inkstone::AccentHex(cliOptions_.accent);
+        std::wstring optionsJson =
+            L"{\"theme\":\"" + cliOptions_.theme +
+            L"\",\"accent\":\"" + (accentHex.empty() ? L"#b3422f" : accentHex) +
+            L"\",\"paper\":\"" + cliOptions_.paper +
+            L"\",\"orientation\":\"" + cliOptions_.orientation +
+            L"\",\"margin\":\"" + cliOptions_.margin + L"\"}";
+
+        ++cliJobId_;
+        const std::string packed =
+            "cli-job|" + std::to_string(cliJobId_) + "|" +
+            Base64Encode(WideToUtf8(optionsJson)) + "|" +
+            Base64Encode(WideToUtf8(input.filename().wstring())) + "|" +
+            Base64Encode(std::string_view(markdown));
+        PostString(Utf8ToWide(packed));
+
+        cliCurrentInput_ = input.wstring();
+        cliCurrentOutput_ = std::filesystem::absolute(
+            inkstone::DeriveOutputPath(input, cliOptions_)).wstring();
+        cliCurrentFailedImages_ = 0;
+        cliCurrentFailedFormulas_ = 0;
+        cliCurrentFailedDiagrams_ = 0;
+        cliTaskStart_ = GetTickCount64();
+        cliTaskActive_ = true;
+        // 500ms 粒度足够，且不会明显拖慢批量吞吐。
+        SetTimer(window_, kCliWatchdogTimerId, 500, nullptr);
+    }
+
+    void HandleCliExportPdf(const std::wstring& message)
+    {
+        cliCurrentFailedImages_ = JsonIntegerValue(message, L"failedImages");
+        cliCurrentFailedFormulas_ = JsonIntegerValue(message, L"failedFormulas");
+        cliCurrentFailedDiagrams_ = JsonIntegerValue(message, L"failedDiagrams");
+
+        PrintPdfTo(
+            cliCurrentOutput_,
+            JsonBooleanValue(message, L"landscape"),
+            JsonStringValue(message, L"paper"),
+            JsonStringValue(message, L"margin"),
+            cliCurrentFailedImages_,
+            cliCurrentFailedFormulas_,
+            cliCurrentFailedDiagrams_,
+            cliJobId_,
+            [this](int code, const std::wstring& outcome) {
+                if (code == 0)
+                {
+                    const bool partial = outcome == L"partial";
+                    const int resultCode =
+                        (partial && cliOptions_.strict) ? 7 : 0;
+                    FinishCliTask(resultCode, outcome);
+                    return;
+                }
+                FinishCliTask(code, outcome);
+            });
+    }
+
+    // 记录当前任务结果并取下一个。超时路径不走这里：页面状态不可信，
+    // 必须重新导航后再继续。
+    void FinishCliTask(int code, const std::wstring& outcome)
+    {
+        cliTaskActive_ = false;
+        KillTimer(window_, kCliWatchdogTimerId);
+        AppendCliResult(code, outcome);
+        ++cliIndex_;
+        StartNextCliTask();
+    }
+
+    void AppendCliResult(int code, const std::wstring& outcome)
+    {
+        CliResult result;
+        result.input = cliCurrentInput_;
+        result.output = cliCurrentOutput_;
+        result.code = code;
+        result.elapsedMs = GetTickCount64() - cliTaskStart_;
+        result.failedImages = cliCurrentFailedImages_;
+        result.failedFormulas = cliCurrentFailedFormulas_;
+        result.failedDiagrams = cliCurrentFailedDiagrams_;
+
+        if (code == 0 || code == 7)
+        {
+            result.status = outcome == L"partial"
+                ? CliStatus::Partial
+                : CliStatus::Success;
+            std::error_code error;
+            const auto size = std::filesystem::file_size(
+                std::filesystem::path(cliCurrentOutput_), error);
+            if (!error)
+            {
+                result.bytes = size;
+            }
+            result.message = outcome == L"partial" ? L"partial" : L"success";
+        }
+        else
+        {
+            result.status = CliStatus::Failed;
+            result.output.clear();
+            result.message = outcome;
+        }
+        cliResults_.push_back(std::move(result));
+    }
+
+    void OnCliWatchdog()
+    {
+        const ULONGLONG now = GetTickCount64();
+
+        if (!pageReady_)
+        {
+            // 启动超时：页面始终不发 ready。
+            if (now - cliRunStart_ > 30000)
+            {
+                WriteHeadlessError(L"页面未能在 30 秒内就绪。");
+            }
+            return;
+        }
+        if (!cliTaskActive_)
+        {
+            return;
+        }
+
+        const ULONGLONG limit =
+            static_cast<ULONGLONG>(cliOptions_.timeoutSeconds) * 1000ULL;
+        if (now - cliTaskStart_ <= limit)
+        {
+            return;
+        }
+
+        // 超时：记失败(6)，重新导航页面后再取下一个任务。
+        cliTaskActive_ = false;
+        KillTimer(window_, kCliWatchdogTimerId);
+        AppendCliResult(6, L"转换超时");
+        ++cliIndex_;
+        ReloadCliPage();
+    }
+
+    void ReloadCliPage()
+    {
+        std::string pageSource = LoadTextResource(IDR_WEB_UI);
+        if (pageSource.empty())
+        {
+            WriteHeadlessError(L"无法重新载入应用页面。");
+            return;
+        }
+        const auto brandLogo = LoadBinaryResource(IDR_BRAND_LOGO);
+        if (!brandLogo.empty())
+        {
+            ReplaceToken(
+                pageSource,
+                "__INKSTONE_BRAND_LOGO__",
+                "data:image/png;base64," +
+                    Base64Encode(std::string_view(
+                        reinterpret_cast<const char*>(brandLogo.data()),
+                        brandLogo.size())));
+        }
+        ReplaceToken(pageSource, "__INKSTONE_KATEX_CSS__", LoadTextResource(IDR_KATEX_CSS));
+        ReplaceToken(pageSource, "__INKSTONE_KATEX_JS__", LoadTextResource(IDR_KATEX_JS));
+        webView_->NavigateToString(Utf8ToWide(pageSource).c_str());
+    }
+
+    void FinishCliRun()
+    {
+        cliTaskActive_ = false;
+        KillTimer(window_, kCliWatchdogTimerId);
+        PrintCliSummary();
+
+        int exitCode = 0;
+        for (const auto& result : cliResults_)
+        {
+            if (result.code != 0)
+            {
+                exitCode = result.code;
+                break;
+            }
+        }
+        PostQuitMessage(exitCode);
+    }
+
+    // 人读汇总（CLI-05）。--json 与 --quiet 在阶段 4 接入。
+    void PrintCliSummary()
+    {
+        const std::size_t total = cliResults_.size();
+        std::size_t succeeded = 0;
+        for (const auto& result : cliResults_)
+        {
+            if (result.code == 0 || result.code == 7)
+            {
+                ++succeeded;
+            }
+        }
+
+        std::wstring text;
+        for (std::size_t index = 0; index < total; ++index)
+        {
+            const CliResult& result = cliResults_[index];
+            const std::wstring name =
+                std::filesystem::path(result.input).filename().wstring();
+            text += L"[" + std::to_wstring(index + 1) + L"/" +
+                    std::to_wstring(total) + L"] " + name + L" ";
+
+            if (result.code == 0 || result.code == 7)
+            {
+                text += L"→ " + result.output + L"  (";
+                if (result.bytes > 0)
+                {
+                    const double kib = static_cast<double>(result.bytes) / 1024.0;
+                    std::wstring stream(32, L'\0');
+                    std::swprintf(stream.data(), stream.size(), L"%.1f", kib);
+                    text += stream.c_str() + std::wstring(L" KB, ");
+                }
+                const double seconds =
+                    static_cast<double>(result.elapsedMs) / 1000.0;
+                std::wstring stream(32, L'\0');
+                std::swprintf(stream.data(), stream.size(), L"%.1f", seconds);
+                text += stream.c_str() + std::wstring(L"s)");
+                if (result.status == CliStatus::Partial)
+                {
+                    text += L" (" + std::to_wstring(
+                                          result.failedImages +
+                                          result.failedFormulas +
+                                          result.failedDiagrams) +
+                            L" 项内容未渲染)";
+                }
+            }
+            else
+            {
+                text += L" 失败：" + result.message;
+            }
+            text += L"\n";
+        }
+
+        text += L"完成：" + std::to_wstring(succeeded) + L" 成功，" +
+                std::to_wstring(total - succeeded) + L" 失败\n";
+        inkstone::WriteStdOut(text);
+    }
+
     void ClearAssetMapping()
     {
         currentAssetDirectory_.clear();
@@ -2027,7 +2396,8 @@ private:
     }
 
     // 公共打印路径：界面与 CLI 共用。先写临时文件，成功后原子替换，
-    // 目标被占用或失败时不留下半截文件。
+    // 目标被占用或失败时不留下半截文件。completion 收到退出码
+    // （0 成功、1 打印失败、4 输出写入失败）与说明。
     void PrintPdfTo(
         const std::wstring& outputPath,
         bool landscape,
@@ -2037,7 +2407,7 @@ private:
         int failedFormulas,
         int failedDiagrams,
         int jobId,
-        const std::function<void(bool, const std::wstring&)>& completion = {})
+        const std::function<void(int, const std::wstring&)>& completion = {})
     {
         ComPtr<ICoreWebView2Environment6> environment6;
         ComPtr<ICoreWebView2_7> webView7;
@@ -2118,7 +2488,7 @@ private:
                     std::filesystem::remove(temporaryPath, cleanup);
                     if (completion)
                     {
-                        completion(false, L"输出写入失败，目标文件可能被占用。");
+                        completion(4, L"输出写入失败，目标文件可能被其他程序占用。");
                     }
                     else
                     {
@@ -2169,12 +2539,12 @@ private:
             {
                 const bool partial = failedImages + failedFormulas +
                                      failedDiagrams > 0;
-                completion(true, partial ? L"partial" : L"success");
+                completion(0, partial ? L"partial" : L"success");
             }
             else
             {
                 completion(
-                    false,
+                    1,
                     FAILED(printResult)
                         ? FormatError(printResult)
                         : L"打印未完成。");
@@ -2433,8 +2803,9 @@ private:
 
     void ShowStartupError(const std::wstring& message)
     {
-        if (headless_)
+        if (cliMode_)
         {
+            // CLI 路径上不允许 MessageBox：写 stderr 后以退出码 5 结束。
             WriteHeadlessError(message);
         }
         MessageBoxW(
@@ -2462,7 +2833,21 @@ private:
     ULONGLONG lastOpenedTick_ = 0;
     bool pageReady_ = false;
     bool lastExportSucceeded_ = false;
-    bool headless_ = false;
+    bool cliMode_ = false;
+    // CLI 运行状态（4.6 状态机）
+    inkstone::CliOptions cliOptions_;
+    std::vector<std::filesystem::path> cliQueue_; // 待转换输入
+    std::vector<CliResult> cliResults_;
+    std::size_t cliIndex_ = 0;
+    int cliJobId_ = 0;
+    std::wstring cliCurrentInput_;
+    std::wstring cliCurrentOutput_;
+    ULONGLONG cliTaskStart_ = 0;
+    ULONGLONG cliRunStart_ = 0;
+    bool cliTaskActive_ = false;
+    int cliCurrentFailedImages_ = 0;
+    int cliCurrentFailedFormulas_ = 0;
+    int cliCurrentFailedDiagrams_ = 0;
     bool dropHover_ = false;
     bool externalDropSuppressed_ = false;
     FileDropTarget* dropTarget_ = nullptr;
@@ -2579,7 +2964,140 @@ HRESULT STDMETHODCALLTYPE FileDropTarget::Drop(
     ReleaseStgMedium(&medium);
     return S_OK;
 }
+
+// CLI-03 预检的产出：可转换队列与预检失败记录。
+struct CliPreflight
+{
+    std::vector<std::filesystem::path> inputs;
+    std::vector<CliResult> failures;
+};
+
 } // namespace
+
+// CLI-03 预检：展开通配符、绝对化，逐个校验输入与输出。失败的输入
+// 不进队列，结果直接进汇总（退出码 3 / 4）。
+CliPreflight PreflightCliInputs(const inkstone::CliOptions& options)
+{
+    CliPreflight preflight;
+
+    std::vector<std::filesystem::path> inputs;
+    for (const auto& pattern : options.inputs)
+    {
+        bool hadWildcard = false;
+        const auto expanded = inkstone::ExpandWildcards(
+            std::filesystem::path(pattern),
+            hadWildcard);
+        if (hadWildcard)
+        {
+            inputs.insert(inputs.end(), expanded.begin(), expanded.end());
+        }
+        else
+        {
+            inputs.push_back(std::filesystem::path(pattern));
+        }
+    }
+
+    for (const auto& raw : inputs)
+    {
+        CliResult failure;
+        const std::filesystem::path input = std::filesystem::absolute(raw);
+        failure.input = input.wstring();
+
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(input, error) || error)
+        {
+            failure.code = 3;
+            failure.message = L"文件不存在";
+            preflight.failures.push_back(std::move(failure));
+            continue;
+        }
+        if (!IsMarkdownPath(input))
+        {
+            failure.code = 3;
+            failure.message = L"不支持的扩展名（仅 .md / .markdown / .txt）";
+            preflight.failures.push_back(std::move(failure));
+            continue;
+        }
+
+        const std::filesystem::path output = std::filesystem::absolute(
+            inkstone::DeriveOutputPath(input, options));
+        failure.output = output.wstring();
+
+        const std::filesystem::path directory = output.parent_path();
+        if (!directory.empty())
+        {
+            std::filesystem::create_directories(directory, error);
+        }
+        std::error_code directoryError;
+        const bool directoryUsable = directory.empty() ||
+            (std::filesystem::is_directory(directory, directoryError) &&
+             !directoryError);
+        if (!directoryUsable)
+        {
+            failure.code = 4;
+            failure.message = L"输出目录不可用";
+            preflight.failures.push_back(std::move(failure));
+            continue;
+        }
+
+        std::error_code existsError;
+        if (options.noOverwrite &&
+            std::filesystem::exists(output, existsError) && !existsError)
+        {
+            failure.code = 4;
+            failure.message = L"输出已存在（--no-overwrite）";
+            preflight.failures.push_back(std::move(failure));
+            continue;
+        }
+
+        preflight.inputs.push_back(input);
+    }
+    return preflight;
+}
+
+int RunCliConvert(HINSTANCE instance, const inkstone::CliParseResult& parsed)
+{
+    inkstone::AttachConsoleForOutput();
+
+    const auto preflight = PreflightCliInputs(parsed.invocation.options);
+
+    if (preflight.inputs.empty())
+    {
+        // 全部输入预检失败：不创建窗口、不碰 WebView2。
+        NativeApplication reporter(instance);
+        reporter.StartCli(
+            parsed.invocation.options, {}, preflight.failures);
+        return reporter.ReportCliFailures();
+    }
+
+    const HRESULT oleResult = OleInitialize(nullptr);
+    if (FAILED(oleResult))
+    {
+        inkstone::WriteStdError(L"无法初始化 Windows COM 环境。\n");
+        return 5;
+    }
+
+    int exitCode = 1;
+    {
+        NativeApplication application(instance);
+        application.StartCli(
+            parsed.invocation.options,
+            preflight.inputs,
+            preflight.failures);
+        if (application.CreateMainWindow())
+        {
+            exitCode = application.Run();
+        }
+        else
+        {
+            // CreateMainWindow 失败通常已由 ShowStartupError 以退出码 5
+            // 结束；这里是不到的保护分支。
+            exitCode = 5;
+        }
+    }
+    OleUninitialize();
+    return exitCode;
+}
 
 int WINAPI wWinMain(
     HINSTANCE instance,
@@ -2623,6 +3141,8 @@ int WINAPI wWinMain(
         inkstone::AttachConsoleForOutput();
         inkstone::WriteStdOut(inkstone::VersionText());
         return 0;
+    case inkstone::CliAction::Convert:
+        return RunCliConvert(instance, parsed);
     default:
         break;
     }

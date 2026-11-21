@@ -13,5 +13,6 @@ native/build/
 /InkstonePdf.exe
 artifacts/
 output/
+out/
 out.txt
 err.txt
