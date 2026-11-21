@@ -2,9 +2,34 @@
 
 已完成的批准项：P0（UX-01、PERF-01、ARCH-01、UX-02、DOC-UX-01）以及前端 FE-A11Y-01、FE-SEC-01、FE-HOST-FE。
 
-未实现 PERF-02/03、CODE-01、TEST-01（除 ARCH-01 与本轮前端测试）、UX-03/04/05、PROD-*、SEC-01、BUILD-01、ARCH-02、FE-PERF-DOM，以及其他未批准的 FE-* / P1 / P2。宿主协议仍是打包字符串，没有改成 CODE-01 的完整 JSON。
+本轮新增 CLI-01 至 CLI-08：不经界面的 Markdown 转 PDF。详见「CLI-01 至 CLI-08 命令行调用」。
+
+未实现 PERF-02/03、CODE-01、TEST-01（除 ARCH-01 与本轮前端测试）、UX-03/04/05、PROD-*、SEC-01、BUILD-01、ARCH-02、FE-PERF-DOM，以及其他未批准的 FE-* / P1 / P2。宿主协议仍是打包字符串，没有改成 CODE-01 的完整 JSON；CLI 只在其上新增了 `cli-job` 与 `export-failed` 两条消息，并在 `export-pdf` 上追加字段。
 
 KaTeX 仍通过页面占位符注入：`__INKSTONE_KATEX_CSS__` 与 `__INKSTONE_KATEX_JS__` 都在 `<!doctype html>` 之后，由 `NavigateToString` 替换。没有把 `katex.min.js` 放回 `AddScriptToExecuteOnDocumentCreated`。
+
+## CLI-01 至 CLI-08 命令行调用
+
+- CLI-01：`wWinMain` 取回命令行参数并分流。无参数仍是原有界面流程；`--help` / `-h` / `/?` 与 `--version` / `-V` 输出后直接返回 0，不初始化 OLE、不创建窗口；解析失败写 stderr 一行原因并返回 2。新增 `native/cli_options.*`（解析、通配符展开、输出路径推导）、`native/console_io.*`（控制台连接与输出分流）、`native/version.h`（1.1.0）。
+- CLI-02：`InkstonePdf.exe 笔记.md` 打开界面并载入该文稿，相对路径图片按文稿所在目录解析。文件不存在或扩展名不支持时仍打开界面，`ready` 后由既有的错误提示条说明原因，不静默失败。
+- CLI-03：`convert` 子命令在从不显示的 `WS_POPUP` 窗口里复用同一条渲染管线完成转换，复用同一个 WebView 逐个处理队列，启动成本只付一次。看门狗定时器覆盖单文件超时与 30 秒启动超时；超时后重新导航页面再继续。`jobId` 不匹配的回应一律丢弃。
+- CLI-04：`--theme`、`--accent`、`--paper`、`--orientation`（含 `--landscape` 简写）、`--margin` 与界面选项一一对应，取值与 `web/index.html` 的 `<option value>` 一致。强调色名字在宿主侧换成 `#rrggbb`。
+- CLI-05：逐文件人读输出（`[i/n] 名称 → 路径 (大小, 耗时)`）加汇总行；`--json` 输出一行 UTF-8；`-q/--quiet` 只输出失败；错误写 stderr。
+- CLI-06：多输入、文件名通配符（`FindFirstFileW` 展开，不递归）、`--out-dir`；两个输入推导出同一输出路径时按用法错误（2）处理。批量取第一个失败文件的退出码，其余文件继续。
+- CLI-07：`--timeout`（默认 120 秒）与 `--strict`。`--strict` 下有图片、公式、图表未渲染时退出码为 7，PDF 仍写出。
+- CLI-08：新增 `tests/native/cli_options_test.cpp`（85 项检查，`tests/run-native-tests.ps1`）、`tests/cli-smoke.ps1`（28 项端到端用例）、扩充 `tests/host-protocol.test.mjs`（`cli-job` 与 `host-ready|cli`，原有 8 项不变；Node 测试合计 34 项）。README 补「命令行用法」一节。
+- 版本号 1.1.0 写入 `native/version.h` 与 `resources.rc` 的版本信息资源（EXE 属性页可见）。注意 windres 对 `VS_VERSION_INFO VERSIONINFO` 会生成字符串名资源，而 `version.dll` 按 ID 1 查找，必须写成 `1 VERSIONINFO`。
+- 体积：Release 单文件从 5.71 MiB 增至 5.84 MiB（+124.5 KiB），`publish.ps1` 仍只产出单个 `dist\InkstonePdf.exe`。
+
+其他改动：
+
+- `ExportPdf` 拆出公共的 `PrintPdfTo`：先写 `<名称>.pdf.inkstone-tmp`，成功后 `MoveFileExW` 原子替换，失败与超时路径都删除临时文件。目标被占用时给出明确失败（退出码 4），不会留下半截文件。
+- CLI 使用独立用户数据目录 `%LOCALAPPDATA%\InkstonePdf\WebView2-Cli` 并设置 `WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS`，界面开着时跑 CLI 不会因浏览器参数不一致而创建失败。发布物仍是单个 EXE。
+- 修复既有缺陷：Chromium 会把 query 里的 `%` 再编码成 `%25`，宿主原来只解码一次，导致中文文件名的本地图片在界面和 CLI 下都静默 404。现在循环解码到稳定值，中文名图片可正常加载。
+- 页面侧新增 `nextFrame()`：把导出前的两次 `requestAnimationFrame` 等待改为与 100 ms 定时器竞速，隐藏窗口下即使 rAF 被节流也不会挂起（对界面模式无可感影响）。
+- 页面 `export-pdf` 消息新增 `jobId`、`failedFormulas`、`failedDiagrams`；新增 `export-failed` 消息在渲染管线抛异常时回传宿主（此前只走界面提示条，CLI 会永远挂起）。
+
+阶段 0 的技术验证结论（`CLI_PLAN.md` 4.2/4.3）：当前 WebView2 Runtime（1.0.4078.44）在隐藏窗口下不休眠 `requestAnimationFrame` 与定时器，三层浏览器参数作为保险保留；`tests/fixtures/regression.md` 在隐藏窗口下约 0.65 秒导出，公式、Mermaid 与中文名本地图片均正常。
 
 ## UX-01 拖入文件也能解析相对路径图片
 

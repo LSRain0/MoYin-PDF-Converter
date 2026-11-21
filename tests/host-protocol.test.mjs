@@ -150,6 +150,56 @@ test("error、拖放悬停与拖放回退", () => {
   same("drop-fallback", { type: "drop-fallback" }, { kind: "drop-fallback" });
 });
 
+test("cli-job 解析出任务与排版选项", () => {
+  const options = {
+    theme: "academic",
+    accent: "#315b7d",
+    paper: "a4",
+    orientation: "portrait",
+    margin: "normal"
+  };
+  const name = "笔记.md";
+  const markdown = "# 标题\n\n正文";
+  const packed = `cli-job|7|${b64(JSON.stringify(options))}|${b64(name)}|${b64(markdown)}`;
+  assert.deepEqual(parseHostMessage(packed), {
+    kind: "cli-job",
+    jobId: 7,
+    options,
+    name,
+    markdown
+  });
+});
+
+test("cli-job 缺字段、jobId 非法或 options 不是对象时标为 invalid", () => {
+  const validOptions = b64(JSON.stringify({ theme: "academic" }));
+  const name = b64("a.md");
+  const markdown = b64("hi");
+  const samples = [
+    "cli-job",
+    "cli-job|1",
+    `cli-job|1|${validOptions}`,
+    `cli-job|1|${validOptions}|${name}`,
+    `cli-job|x|${validOptions}|${name}|${markdown}`,
+    `cli-job|-1|${validOptions}|${name}|${markdown}`,
+    `cli-job|1|${b64("{oops")}|${name}|${markdown}`,
+    `cli-job|1|${b64("[1,2]")}|${name}|${markdown}`,
+    `cli-job|1|${b64('"text"')}|${name}|${markdown}`,
+    `cli-job|1|${b64("null")}|${name}|${markdown}`
+  ];
+  for (const sample of samples) {
+    const parsed = parseHostMessage(sample);
+    assert.equal(parsed.kind, "invalid", sample);
+    assert.match(parsed.message, /无法识别/);
+  }
+});
+
+test("host-ready|cli 标记无界面模式，其余形态不变", () => {
+  assert.deepEqual(parseHostMessage("host-ready|cli"), { kind: "host-ready", cli: true });
+  assert.deepEqual(parseHostMessage("host-ready"), { kind: "host-ready" });
+  assert.deepEqual(parseHostMessage({ type: "host-ready" }), { kind: "host-ready" });
+  assert.deepEqual(parseHostMessage("host-ready|other"), { kind: "host-ready" });
+});
+
 test("render-result 不是第二条导出路径", () => {
   assert.equal(parseHostMessage({
     type: "render-result",

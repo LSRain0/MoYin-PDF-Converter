@@ -9,3 +9,36 @@ IDR_KATEX_JS RCDATA "vendor/katex.min.js"
 IDR_KATEX_CSS RCDATA "vendor/katex.min.css"
 IDR_WEBVIEW2_LOADER RCDATA "generated/WebView2Loader.dll"
 IDR_BRAND_LOGO RCDATA "../Assets/InkstoneBrandMark.png"
+
+// 版本号与 native/version.h 保持一致。
+// 注意：windres 对字符串名的版本资源（VS_VERSION_INFO VERSIONINFO）会生成
+// 名为 "VS_VERSION_INFO" 的条目，而 version.dll 按 ID 1 查找，读不到。
+// 必须写成 1 VERSIONINFO。
+1 VERSIONINFO
+FILEVERSION 1,1,0,0
+PRODUCTVERSION 1,1,0,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName", "LSRain0"
+            VALUE "FileDescription", "InkstonePdf - Markdown to PDF converter"
+            VALUE "FileVersion", "1.1.0"
+            VALUE "InternalName", "InkstonePdf"
+            VALUE "LegalCopyright", "Copyright (C) LSRain0"
+            VALUE "OriginalFilename", "InkstonePdf.exe"
+            VALUE "ProductName", "InkstonePdf"
+            VALUE "ProductVersion", "1.1.0"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

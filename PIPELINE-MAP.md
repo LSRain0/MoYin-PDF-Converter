@@ -3,15 +3,17 @@
 Read-only investigation for PDF管线 maintainers. No large refactors performed.
 Generated: 2026-10-14 (Asia/Singapore).
 Updated: 2026-10-14 — KaTeX inject fix verified in source (page placeholders; not DocumentCreated).
+Updated: 2026-11-21 — CLI-01 至 CLI-08 已实现：`convert` 子命令、消息表新增 `cli-job` / `export-failed`、`export-pdf` 增字段，见 2.2 与 2.4 节。
 
 ## Executive summary
 
 | Item | Location / finding |
 | --- | --- |
-| Product | Windows Win32/C++ + WebView2 host; UI in `src/web/index.html` |
-| Native entry | `wWinMain` → `NativeApplication::CreateMainWindow` → `InitializeWebView` (`native/main.cpp`) |
+| Product | Windows Win32/C++ + WebView2 host; UI in `web/index.html` |
+| Native entry | `wWinMain`（命令行分流）→ 界面模式 `CreateMainWindow` / CLI 模式隐藏窗口 → `InitializeWebView` (`native/main.cpp`) |
 | UI / parse / preview | `web/index.html`: Marked → DOMPurify → Mermaid → KaTeX → `#preview` |
-| PDF export | Web: `requestRender(true)` → `postToHost({type:"export-pdf"})`; Native: `OnWebMessage` → `ExportPdf` → `ICoreWebView2_7::PrintToPdf` |
+| PDF export | Web: `requestRender(true)` → `postToHost({type:"export-pdf"})`; Native: `OnWebMessage` → UI 模式 `ExportPdf`（保存对话框）/ CLI 模式 `PrintPdfTo`（`cli-job` 指定路径）→ `ICoreWebView2_7::PrintToPdf` |
+| CLI | `convert <输入...> [选项]`：隐藏 `WS_POPUP` 窗口 + `WebView2-Cli` 用户数据目录，队列复用同一 WebView，看门狗覆盖单文件超时与 30 秒启动超时；退出码 0-7 见 README「命令行用法」 |
 | KaTeX | Vendored `native/vendor/katex.min.{js,css}` (0.16.45); fonts base64-inlined via `vendor-katex.ps1`; **JS page-injected** via `__INKSTONE_KATEX_JS__` (not DocumentCreated); CSS via `__INKSTONE_KATEX_CSS__`; both tokens replaced before `NavigateToString` |
 | Samples | On-disk dir `src/素材/` (UTF-8 name corrupted on this Linux box; zip recovers correctly). Built-in `sampleMarkdown` in `index.html` covers 中文 + 公式 |
 | Tests | `node --test tests/math-extension.test.mjs` → **16/16 pass** (Node v20.19.2) |
@@ -69,21 +71,26 @@ Build (Windows only):
 
 | `type` | Purpose |
 | --- | --- |
-| `ready` | UI booted; host replies `host-ready` |
+| `ready` | UI booted; host replies `host-ready` (CLI mode: `host-ready\|cli`) |
 | `select-file` | Open file dialog → `SelectMarkdownFile` |
 | `set-document-name` | Dropped file (no dir mapping); clears asset mapping |
-| `export-pdf` | Trigger save dialog + `PrintToPdf` (fields: `paper`, `landscape`, `margin`, `failedImages`) |
+| `export-pdf` | Trigger save dialog + `PrintToPdf` (fields: `jobId`, `paper`, `landscape`, `margin`, `failedImages`, `failedFormulas`, `failedDiagrams`) |
+| `export-failed` | CLI only: render pipeline threw; fields `jobId`, `messageBase64` |
 
 **Host → Web** (`PostWebMessageAsString`, pipe-packed UTF-8 base64):
 
 | Prefix | Payload |
 | --- | --- |
 | `host-ready` | Handshake |
+| `host-ready\|cli` | Handshake, CLI mode: page skips the welcome render and waits for `cli-job` |
 | `document-loaded\|nameB64\|mdB64\|1` | File opened; `1` = assets mapped |
+| `cli-job\|jobId\|optionsB64\|nameB64\|markdownB64` | CLI only: apply print options, load the document, request an export render |
 | `export-state\|busy\|success\|cancelled\|msgB64` | Export progress / result |
 | `error\|msgB64` | Failure toast |
 
 Web also has a JSON object handler path (`handleHostMessage`) for `document-loaded` / `render-result` / `export-state` (legacy / alternate); live path for file open uses packed strings.
+
+`cli-job` 的 `optionsB64` 是 `{"theme":…,"accent":"#rrggbb","paper":…,"orientation":…,"margin":…}` 的 Base64；取值与界面 `<option value>` 一致，非法值由宿主在参数解析阶段拒绝。`jobId` 自增，宿主用它丢弃超时后的迟到回应。CLI 模式下宿主忽略 `select-file`、`open-dropped-file`、`reveal-export`、`set-document-name`。
 
 ### 2.3 Markdown → preview
 
@@ -114,17 +121,19 @@ editor.value
 
 ### 2.4 PrintToPdf trigger
 
-1. User clicks **导出 PDF** → `requestRender(true)`.
+1. User clicks **导出 PDF** → `requestRender(true)`. CLI mode: host sends `cli-job`, page applies options and calls the same `requestRender(true)`.
 2. Re-render current editor markdown into `#preview`.
-3. `await waitForPreviewAssets()` → count of failed images.
-4. `postToHost({ type: "export-pdf", paper, landscape, margin, failedImages })`.
-5. Native `OnWebMessage` → `ExportPdf`:
-   - `GetSaveFileNameW` (cancel → `export-state|0|0|1|`)
-   - `CreatePrintSettings`: orientation, A4 (8.2677×11.6929 in) or Letter, margins narrow/normal/wide, backgrounds on, no header/footer
-   - `webView7->PrintToPdf(path, settings, PrintCompletedHandler)`
-6. Host posts `export-state`; web `finishExportState` / toast.
+3. `await waitForPreviewAssets()` → counts of failed images / formulas / diagrams. The two rAF waits go through `nextFrame()` (rAF racing a 100 ms timer), so a hidden window cannot stall the export.
+4. `postToHost({ type: "export-pdf", jobId, paper, landscape, margin, failedImages, failedFormulas, failedDiagrams })`. A thrown pipeline error posts `export-failed` instead.
+5. Native `OnWebMessage`:
+   - UI mode → `ExportPdf`: `GetSaveFileNameW` (cancel → `export-state|0|0|1|`) then `PrintPdfTo(...)`
+   - CLI mode → `PrintPdfTo(currentJobOutput, ...)` directly, matched by `jobId`
+6. `PrintPdfTo` prints to `<name>.pdf.inkstone-tmp`, then `MoveFileExW(MOVEFILE_REPLACE_EXISTING)`; failures and timeouts remove the temp file. UI mode posts `export-state`; CLI mode records the result (code 0 / 1 / 4 / 7) and starts the next queued job.
+7. Host posts `export-state`; web `finishExportState` / toast.
 
 Print CSS: `@media print` hides chrome (header/sidebar/toolbar); paper frame `zoom: 1`.
+
+CLI 状态机（`NativeApplication`）：预检（通配符展开、绝对化、输入/输出校验，失败码 3/4，同名输出冲突码 2）→ 隐藏 `WS_POPUP` 窗口 + 独立用户数据目录 `WebView2-Cli` → 队列逐个执行 → 看门狗（单文件 `--timeout`，30 秒启动超时；超时后重新导航页面再取下一个）→ 汇总输出与退出码。
 
 ### 2.5 Local images
 
@@ -184,15 +193,22 @@ Zip stores `素材\…` as UTF-8. Extracted tree under `/workspace/pdf-converter
 ## 5. Automated tests
 
 ```bash
-cd /workspace/pdf-converter/src
-node --test tests/math-extension.test.mjs
+cd <project root>
+node --test "tests/*.test.mjs"
 ```
 
-**Result (2026-10-14, Node v20.19.2): 16 pass, 0 fail.**
+**Result (2026-11-21, Node v24): 34 pass, 0 fail** across `math-extension` / `host-protocol` / `sanitize`（`host-protocol` 含 `cli-job` 与 `host-ready|cli` 用例）。
 
-Scope: Marked math tokenizer only (extracts `buildMathExtensions` from `index.html`). Does **not** run KaTeX, Mermaid, WebView2, or PrintToPdf.
+Windows 专属测试（需 WebView2 Runtime）：
 
-Note: glob form `node --test 'tests/**/*.test.mjs'` failed to resolve on this box; use the explicit file path.
+```powershell
+.\tests\run-native-tests.ps1   # 参数解析单元测试，85 项检查
+.\tests\cli-smoke.ps1          # 命令行端到端冒烟，28 项用例
+```
+
+Scope: the Node tests cover the math tokenizer, the packed-string host protocol and the DOMPurify profile only. They do **not** run KaTeX, Mermaid, WebView2, or PrintToPdf; the two PowerShell suites cover those paths on Windows.
+
+Note: glob form `node --test 'tests/**/*.test.mjs'` failed to resolve on the original box; use the explicit glob `tests/*.test.mjs` from the project root.
 
 ---
 

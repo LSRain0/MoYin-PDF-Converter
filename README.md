@@ -15,6 +15,123 @@
 - 提供朱砂、松石、靛青、紫檀、琥珀五种 PDF 强调色
 - 支持 A4 / Letter、横向 / 纵向、三档页边距
 - 一键导出 PDF，文稿内容始终在本机处理
+- 支持命令行无界面转换：`InkstonePdf.exe convert 笔记.md -o 笔记.pdf`，供终端、批处理、CI 和其他程序调用
+
+## 命令行用法
+
+`InkstonePdf.exe` 可以不打开界面、不弹对话框地把 Markdown 转成 PDF。转换结果与在界面里点「导出 PDF」走同一条渲染管线（Marked → DOMPurify → Mermaid → KaTeX → `PrintToPdf`），逐像素同源。
+
+### 调用形式
+
+```text
+InkstonePdf.exe                          打开界面（原有行为）
+InkstonePdf.exe <文件.md>                打开界面并载入该文稿
+InkstonePdf.exe convert <输入...> [选项]  无界面转换
+InkstonePdf.exe --help | -h | /?         打印帮助
+InkstonePdf.exe --version | -V           打印版本
+```
+
+`convert` 支持多输入与文件名通配符（`*` 与 `?`，不递归）；输入支持 `.md`、`.markdown`、`.txt`。`--` 之后的参数全部视为输入路径，用于以 `-` 开头的文件名。
+
+### convert 选项
+
+| 选项 | 取值 | 默认 | 说明 |
+| --- | --- | --- | --- |
+| `-o, --output <路径>` | 文件路径 | 输入同目录、同名 `.pdf` | 仅单输入可用 |
+| `--out-dir <目录>` | 目录 | 各输入所在目录 | 多输入时使用，不存在则创建 |
+| `--theme <名称>` | `classic` `minimal` `academic` `business` `editorial` `technical` | `classic` | 对应界面六种文档样式 |
+| `--accent <颜色>` | `cinnabar` `turquoise` `indigo` `rosewood` `amber`，或 `#rrggbb` | `cinnabar` | 对应朱砂、松石、靛青、紫檀、琥珀 |
+| `--paper <规格>` | `a4` `letter` | `a4` | |
+| `--orientation <方向>` | `portrait` `landscape` | `portrait` | `--landscape` 为简写 |
+| `--margin <档位>` | `normal` `narrow` `wide` | `normal` | |
+| `--no-overwrite` | 开关 | 关（默认覆盖） | 输出已存在时该文件判失败 |
+| `--strict` | 开关 | 关 | 有图片、公式、图表未能渲染时判失败 |
+| `--timeout <秒>` | 正整数 | `120` | 单个文件的上限 |
+| `--json` | 开关 | 关 | stdout 只输出一行 JSON 结果 |
+| `-q, --quiet` | 开关 | 关 | 只输出错误 |
+
+支持 `--key value` 与 `--key=value` 两种写法。未知选项、缺少取值、非法取值一律以退出码 2 结束，并在 stderr 给出一行原因。
+
+默认输出（人读，逐文件一行写 stdout）：
+
+```text
+[1/2] 笔记.md → D:\文档\笔记.pdf  (184 KB, 1.3s)
+[2/2] 报告.md → D:\文档\报告.pdf  (2 张图片未加载)
+完成：2 成功，0 失败
+```
+
+`--json` 输出一行 UTF-8（成功条目带渲染统计，失败条目带退出码与原因）：
+
+```json
+{"ok":true,"results":[{"input":"D:\\文档\\笔记.md","output":"D:\\文档\\笔记.pdf","status":"success","failedImages":0,"failedFormulas":0,"failedDiagrams":0,"bytes":188416,"elapsedMs":1310}]}
+```
+
+`status` 取值：`success`、`partial`（写出了 PDF 但有内容未渲染）、`failed`。
+
+### 退出码
+
+| 码 | 含义 |
+| --- | --- |
+| 0 | 全部成功 |
+| 1 | 转换失败（渲染异常、`PrintToPdf` 失败、批量中任一文件失败） |
+| 2 | 用法错误 |
+| 3 | 输入不存在、不可读或扩展名不支持 |
+| 4 | 输出不可写（目录无法创建、文件被占用、`--no-overwrite` 命中） |
+| 5 | WebView2 Runtime 缺失或初始化失败 |
+| 6 | 超时 |
+| 7 | `--strict` 下有内容未能渲染（PDF 已写出） |
+
+批量时全部成功为 0；否则取第一个失败文件的码，其余文件照常继续处理。
+
+### 各调用环境的行为
+
+程序是单一 GUI 子系统的 EXE，发布包里仍然只有一个文件。在终端里手敲时提示符会先返回、不等待进程结束；被脚本或其他程序以子进程调用时行为完全正常。
+
+| 环境 | 是否等待结束 | 能否拿到退出码 |
+| --- | --- | --- |
+| `.bat` / `.cmd` 脚本内 | 是 | 是，`%ERRORLEVEL%` |
+| cmd 手敲 | 否，需 `start /wait InkstonePdf.exe convert ...` | 加 `start /wait` 后可以 |
+| PowerShell 手敲 | 否，需 `Start-Process -Wait -PassThru`，或接管道 `... \| Out-Host` | 是，`$LASTEXITCODE` 或 `.ExitCode` |
+| Python `subprocess`、Node `child_process`、CI 步骤 | 是 | 是 |
+
+### 示例
+
+PowerShell：
+
+```powershell
+$p = Start-Process .\InkstonePdf.exe -ArgumentList @(
+    'convert', 'D:\文档\笔记.md',
+    '-o', 'D:\输出\笔记.pdf',
+    '--theme', 'academic', '--landscape'
+) -Wait -PassThru
+$p.ExitCode   # 0
+```
+
+批处理：
+
+```bat
+InkstonePdf.exe convert "D:\文档\笔记.md" -o "D:\输出\笔记.pdf" --theme academic
+if errorlevel 1 exit /b %errorlevel%
+```
+
+Python：
+
+```python
+import subprocess
+
+result = subprocess.run(
+    ["InkstonePdf.exe", "convert", "笔记.md", "-o", "笔记.pdf", "--json"],
+    capture_output=True,
+    text=True,
+    check=False,
+)
+print(result.returncode)
+print(result.stdout)
+```
+
+### 无人值守场景的安全提醒
+
+`convert` 按文稿里的绝对路径把本机任意图片嵌进 PDF，网络图片会从原地址发起请求。处理不可信来源的 Markdown 时请注意这一点：文稿可以用 `![x](C:\secret.png)` 读取运行账户可访问的任意图片。这是界面导出一直以来的行为（见「当前边界」），命令行并未放大或修复它。
 
 ## 使用环境
 
@@ -59,6 +176,13 @@ dist\InkstonePdf.exe
 node --test tests/math-extension.test.mjs tests/host-protocol.test.mjs tests/sanitize.test.mjs
 ```
 
+原生单元测试（参数解析，`-mconsole` 单独编译成测试程序）与命令行端到端冒烟测试：
+
+```powershell
+.\tests\run-native-tests.ps1
+.\tests\cli-smoke.ps1
+```
+
 更新内置 KaTeX（仅在升级版本时需要，日常构建不依赖）：
 
 ```powershell
@@ -85,7 +209,10 @@ Win32 原生窗口
 ## 项目结构
 
 ```text
-native/main.cpp                    Win32/WebView2 原生宿主（含文件拖放与 PDF 导出）
+native/main.cpp                    Win32/WebView2 原生宿主（含文件拖放、PDF 导出与 CLI 模式）
+native/cli_options.h/.cpp          命令行解析、通配符展开、输出路径推导（可独立测试）
+native/console_io.h/.cpp           控制台连接、控制台/管道输出分流、JSON 转义
+native/version.h                   产品版本号
 native/resources.rc                EXE 内嵌资源；IDR_WEB_UI 指向拼接后的页面
 native/generated/web-ui.html       构建时生成的单一界面（不提交）
 native/WebView2Dependencies.csproj WebView2 SDK 依赖清单
@@ -106,6 +233,9 @@ build.ps1                          开发构建入口
 publish.ps1                        Release 发布入口，仍产出单个 EXE
 vendor-katex.ps1                   重新生成内置 KaTeX 资源（含字体 base64 内联）
 tests/                             数学分词、宿主协议与净化夹具
+tests/native/cli_options_test.cpp  参数解析单元测试
+tests/run-native-tests.ps1         编译并运行原生单元测试
+tests/cli-smoke.ps1                命令行端到端冒烟测试
 ```
 
 ## 本地图片写法
