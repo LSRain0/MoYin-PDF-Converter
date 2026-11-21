@@ -20,4 +20,7 @@ std::string JsonEscape(const std::string& utf8);
 // 宽字符转 UTF-8。输出 JSON 时需要。
 std::string WideToUtf8(const std::wstring& text);
 
+// UTF-8 转宽字符。把 JSON 文本交回 WriteStdOut 时需要。
+std::wstring Utf8ToWide(const std::string& utf8);
+
 } // namespace inkstone

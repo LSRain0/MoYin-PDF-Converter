@@ -17,6 +17,7 @@
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <vector>
 
@@ -953,6 +954,7 @@ struct CliResult
     int failedDiagrams = 0;
     std::uintmax_t bytes = 0;
     unsigned long long elapsedMs = 0;
+    std::size_t order = 0; // 命令行输入顺序，汇总时按它排列
 };
 
 class FileDropTarget final : public IDropTarget
@@ -1043,11 +1045,11 @@ public:
     }
 
     // CLI-03：进入无界面转换模式。调用方需在 CreateMainWindow 之前完成
-    // 预检并给出绝对化后的输入列表；全部输入预检失败时列表为空，
+    // 预检并给出 (输入顺序, 绝对化输入) 列表；全部输入预检失败时列表为空，
     // 直接输出汇总退出，不创建 WebView。
     void StartCli(
         const inkstone::CliOptions& options,
-        std::vector<std::filesystem::path> inputs,
+        std::vector<std::pair<std::size_t, std::filesystem::path>> inputs,
         std::vector<CliResult> preflightFailures)
     {
         cliMode_ = true;
@@ -1065,17 +1067,19 @@ public:
     // 预检全部失败时使用：不创建窗口，直接输出汇总并给出退出码。
     int ReportCliFailures()
     {
-        PrintCliSummary();
-        int exitCode = 0;
-        for (const auto& result : cliResults_)
+        if (cliOptions_.json)
         {
-            if (result.code != 0)
-            {
-                exitCode = result.code;
-                break;
-            }
+            PrintCliJson();
         }
-        return exitCode;
+        else if (!cliOptions_.quiet)
+        {
+            PrintCliSummary();
+        }
+        else
+        {
+            PrintCliFailuresOnly();
+        }
+        return FirstCliFailureCode();
     }
 
     const inkstone::CliOptions& CliOptions() const
@@ -2068,19 +2072,20 @@ private:
             return;
         }
 
-        const std::filesystem::path input = cliQueue_[cliIndex_];
+        const std::size_t order = cliQueue_[cliIndex_].first;
+        const std::filesystem::path input = cliQueue_[cliIndex_].second;
+        cliCurrentOrder_ = order;
         std::error_code error;
         const auto fileSize = std::filesystem::file_size(input, error);
-        if (error || fileSize == 0)
+        if (error)
         {
-            // 空文件也允许转换（页面会显示"文稿为空"），只有不可读算失败。
-            if (error)
-            {
-                AppendCliResult(3, L"输入不可读");
-                ++cliIndex_;
-                StartNextCliTask();
-                return;
-            }
+            // 不可读：按输入问题记录，不进渲染。
+            cliCurrentInput_ = input.wstring();
+            cliCurrentOutput_.clear();
+            AppendCliResult(3, L"输入不可读");
+            ++cliIndex_;
+            StartNextCliTask();
+            return;
         }
 
         const std::string markdown = ReadDocument(input);
@@ -2165,6 +2170,7 @@ private:
     void AppendCliResult(int code, const std::wstring& outcome)
     {
         CliResult result;
+        result.order = cliCurrentOrder_;
         result.input = cliCurrentInput_;
         result.output = cliCurrentOutput_;
         result.code = code;
@@ -2257,28 +2263,62 @@ private:
     {
         cliTaskActive_ = false;
         KillTimer(window_, kCliWatchdogTimerId);
-        PrintCliSummary();
 
-        int exitCode = 0;
-        for (const auto& result : cliResults_)
+        if (cliOptions_.json)
         {
-            if (result.code != 0)
-            {
-                exitCode = result.code;
-                break;
-            }
+            PrintCliJson();
         }
-        PostQuitMessage(exitCode);
+        else if (!cliOptions_.quiet)
+        {
+            PrintCliSummary();
+        }
+        else
+        {
+            // quiet：只输出失败文件的行
+            PrintCliFailuresOnly();
+        }
+
+        PostQuitMessage(FirstCliFailureCode());
     }
 
-    // 人读汇总（CLI-05）。--json 与 --quiet 在阶段 4 接入。
-    void PrintCliSummary()
+    // 批量时取第一个失败文件的码（按输入顺序）。
+    int FirstCliFailureCode()
     {
-        const std::size_t total = cliResults_.size();
-        std::size_t succeeded = 0;
+        for (const auto* result : OrderedCliResults())
+        {
+            if (result->code != 0)
+            {
+                return result->code;
+            }
+        }
+        return 0;
+    }
+
+    std::vector<const CliResult*> OrderedCliResults() const
+    {
+        std::vector<const CliResult*> ordered;
+        ordered.reserve(cliResults_.size());
         for (const auto& result : cliResults_)
         {
-            if (result.code == 0 || result.code == 7)
+            ordered.push_back(&result);
+        }
+        std::stable_sort(
+            ordered.begin(), ordered.end(),
+            [](const CliResult* left, const CliResult* right) {
+                return left->order < right->order;
+            });
+        return ordered;
+    }
+
+    // 人读汇总（CLI-05）。逐文件一行写 stdout，失败也走这一行。
+    void PrintCliSummary()
+    {
+        const auto ordered = OrderedCliResults();
+        const std::size_t total = ordered.size();
+        std::size_t succeeded = 0;
+        for (const auto* result : ordered)
+        {
+            if (result->code == 0 || result->code == 7)
             {
                 ++succeeded;
             }
@@ -2287,7 +2327,7 @@ private:
         std::wstring text;
         for (std::size_t index = 0; index < total; ++index)
         {
-            const CliResult& result = cliResults_[index];
+            const CliResult& result = *ordered[index];
             const std::wstring name =
                 std::filesystem::path(result.input).filename().wstring();
             text += L"[" + std::to_wstring(index + 1) + L"/" +
@@ -2295,26 +2335,13 @@ private:
 
             if (result.code == 0 || result.code == 7)
             {
-                text += L"→ " + result.output + L"  (";
-                if (result.bytes > 0)
+                text += L"→ " + result.output + L"  (" +
+                        FormatSize(result.bytes) + L", " +
+                        FormatSeconds(result.elapsedMs) + L")";
+                const std::wstring unrendered = DescribeUnrendered(result);
+                if (!unrendered.empty())
                 {
-                    const double kib = static_cast<double>(result.bytes) / 1024.0;
-                    std::wstring stream(32, L'\0');
-                    std::swprintf(stream.data(), stream.size(), L"%.1f", kib);
-                    text += stream.c_str() + std::wstring(L" KB, ");
-                }
-                const double seconds =
-                    static_cast<double>(result.elapsedMs) / 1000.0;
-                std::wstring stream(32, L'\0');
-                std::swprintf(stream.data(), stream.size(), L"%.1f", seconds);
-                text += stream.c_str() + std::wstring(L"s)");
-                if (result.status == CliStatus::Partial)
-                {
-                    text += L" (" + std::to_wstring(
-                                          result.failedImages +
-                                          result.failedFormulas +
-                                          result.failedDiagrams) +
-                            L" 项内容未渲染)";
+                    text += L" (" + unrendered + L")";
                 }
             }
             else
@@ -2327,6 +2354,125 @@ private:
         text += L"完成：" + std::to_wstring(succeeded) + L" 成功，" +
                 std::to_wstring(total - succeeded) + L" 失败\n";
         inkstone::WriteStdOut(text);
+    }
+
+    // quiet：只输出失败文件的行。
+    void PrintCliFailuresOnly()
+    {
+        std::wstring text;
+        for (const auto* result : OrderedCliResults())
+        {
+            if (result->code == 0 || result->code == 7)
+            {
+                continue;
+            }
+            text += std::filesystem::path(result->input).filename().wstring() +
+                    L" 失败：" + result->message + L"\n";
+        }
+        if (!text.empty())
+        {
+            inkstone::WriteStdOut(text);
+        }
+    }
+
+    static std::wstring FormatSize(std::uintmax_t bytes)
+    {
+        wchar_t buffer[32];
+        std::swprintf(buffer, std::size(buffer), L"%.1f KB",
+                      static_cast<double>(bytes) / 1024.0);
+        return buffer;
+    }
+
+    static std::wstring FormatSeconds(unsigned long long elapsedMs)
+    {
+        wchar_t buffer[32];
+        std::swprintf(buffer, std::size(buffer), L"%.1fs",
+                      static_cast<double>(elapsedMs) / 1000.0);
+        return buffer;
+    }
+
+    static std::wstring DescribeUnrendered(const CliResult& result)
+    {
+        std::wstring text;
+        if (result.failedImages > 0)
+        {
+            text += std::to_wstring(result.failedImages) + L" 张图片未加载";
+        }
+        if (result.failedFormulas > 0)
+        {
+            if (!text.empty())
+            {
+                text += L"、";
+            }
+            text += std::to_wstring(result.failedFormulas) + L" 个公式未渲染";
+        }
+        if (result.failedDiagrams > 0)
+        {
+            if (!text.empty())
+            {
+                text += L"、";
+            }
+            text += std::to_wstring(result.failedDiagrams) + L" 张图表未渲染";
+        }
+        return text;
+    }
+
+    // --json：一行 UTF-8，供程序解析（CLI-05）。
+    void PrintCliJson()
+    {
+        const auto ordered = OrderedCliResults();
+        bool ok = true;
+        for (const auto* result : ordered)
+        {
+            if (result->code != 0)
+            {
+                ok = false;
+                break;
+            }
+        }
+
+        std::string json = ok
+            ? "{\"ok\":true,\"results\":["
+            : "{\"ok\":false,\"results\":[";
+        for (std::size_t index = 0; index < ordered.size(); ++index)
+        {
+            const CliResult& result = *ordered[index];
+            if (index > 0)
+            {
+                json += ",";
+            }
+            json += "{\"input\":\"" +
+                    inkstone::JsonEscape(inkstone::WideToUtf8(result.input)) +
+                    "\",\"output\":\"" +
+                    inkstone::JsonEscape(inkstone::WideToUtf8(result.output)) +
+                    "\",\"status\":\"" +
+                    (result.status == CliStatus::Success
+                        ? "success"
+                        : result.status == CliStatus::Partial
+                            ? "partial"
+                            : "failed") +
+                    "\"";
+            if (result.code == 0 || result.code == 7)
+            {
+                json += ",\"failedImages\":" + std::to_string(result.failedImages) +
+                        ",\"failedFormulas\":" +
+                        std::to_string(result.failedFormulas) +
+                        ",\"failedDiagrams\":" +
+                        std::to_string(result.failedDiagrams) +
+                        ",\"bytes\":" + std::to_string(result.bytes) +
+                        ",\"elapsedMs\":" + std::to_string(result.elapsedMs);
+            }
+            else
+            {
+                json += ",\"code\":" + std::to_string(result.code) +
+                        ",\"message\":\"" +
+                        inkstone::JsonEscape(inkstone::WideToUtf8(result.message)) +
+                        "\"";
+            }
+            json += "}";
+        }
+        json += "]}\n";
+        inkstone::WriteStdOut(inkstone::Utf8ToWide(json));
     }
 
     void ClearAssetMapping()
@@ -2836,9 +2982,10 @@ private:
     bool cliMode_ = false;
     // CLI 运行状态（4.6 状态机）
     inkstone::CliOptions cliOptions_;
-    std::vector<std::filesystem::path> cliQueue_; // 待转换输入
+    std::vector<std::pair<std::size_t, std::filesystem::path>> cliQueue_; // 待转换
     std::vector<CliResult> cliResults_;
     std::size_t cliIndex_ = 0;
+    std::size_t cliCurrentOrder_ = 0;
     int cliJobId_ = 0;
     std::wstring cliCurrentInput_;
     std::wstring cliCurrentOutput_;
@@ -2968,8 +3115,10 @@ HRESULT STDMETHODCALLTYPE FileDropTarget::Drop(
 // CLI-03 预检的产出：可转换队列与预检失败记录。
 struct CliPreflight
 {
-    std::vector<std::filesystem::path> inputs;
+    // (命令行输入顺序, 绝对化输入路径)
+    std::vector<std::pair<std::size_t, std::filesystem::path>> inputs;
     std::vector<CliResult> failures;
+    std::wstring collisionError; // 同名输出冲突，非空即用法错误
 };
 
 } // namespace
@@ -2997,11 +3146,32 @@ CliPreflight PreflightCliInputs(const inkstone::CliOptions& options)
         }
     }
 
+    // 同名输出冲突：两个输入推导出同一输出路径，按用法错误处理（2）。
+    std::unordered_map<std::wstring, std::wstring> seenOutputs;
     for (const auto& raw : inputs)
     {
-        CliResult failure;
         const std::filesystem::path input = std::filesystem::absolute(raw);
+        const std::wstring output = std::filesystem::absolute(
+            inkstone::DeriveOutputPath(input, options)).wstring();
+        const auto [iterator, inserted] =
+            seenOutputs.emplace(output, input.wstring());
+        if (!inserted)
+        {
+            preflight.collisionError =
+                L"多个输入会写入同一输出文件：" + output +
+                L"（" + iterator->second + L" 与 " + input.wstring() +
+                L"）。请使用 --out-dir 或分别指定 -o。";
+            return preflight;
+        }
+    }
+
+    for (std::size_t order = 0; order < inputs.size(); ++order)
+    {
+        CliResult failure;
+        const std::filesystem::path input =
+            std::filesystem::absolute(inputs[order]);
         failure.input = input.wstring();
+        failure.order = order;
 
         std::error_code error;
         if (!std::filesystem::is_regular_file(input, error) || error)
@@ -3050,7 +3220,7 @@ CliPreflight PreflightCliInputs(const inkstone::CliOptions& options)
             continue;
         }
 
-        preflight.inputs.push_back(input);
+        preflight.inputs.emplace_back(order, input);
     }
     return preflight;
 }
@@ -3060,6 +3230,14 @@ int RunCliConvert(HINSTANCE instance, const inkstone::CliParseResult& parsed)
     inkstone::AttachConsoleForOutput();
 
     const auto preflight = PreflightCliInputs(parsed.invocation.options);
+
+    if (!preflight.collisionError.empty())
+    {
+        // 同名输出冲突是用法错误（2），与预检失败分开。
+        inkstone::WriteStdError(
+            preflight.collisionError + L" 使用 --help 查看用法。\n");
+        return 2;
+    }
 
     if (preflight.inputs.empty())
     {

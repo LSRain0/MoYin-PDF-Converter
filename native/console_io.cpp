@@ -60,6 +60,34 @@ std::string WideToUtf8(const std::wstring& text)
     return utf8;
 }
 
+std::wstring Utf8ToWide(const std::string& utf8)
+{
+    if (utf8.empty())
+    {
+        return {};
+    }
+    const int size = MultiByteToWideChar(
+        CP_UTF8,
+        0,
+        utf8.c_str(),
+        static_cast<int>(utf8.size()),
+        nullptr,
+        0);
+    if (size <= 0)
+    {
+        return {};
+    }
+    std::wstring wide(static_cast<std::size_t>(size), L'\0');
+    MultiByteToWideChar(
+        CP_UTF8,
+        0,
+        utf8.c_str(),
+        static_cast<int>(utf8.size()),
+        wide.data(),
+        size);
+    return wide;
+}
+
 void AttachConsoleForOutput()
 {
     const HANDLE stdoutHandle = GetStdHandle(STD_OUTPUT_HANDLE);
