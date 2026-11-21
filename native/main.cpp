@@ -1006,6 +1006,18 @@ public:
         }
     }
 
+    // CLI-02：带路径启动时，页面 ready 后自动打开该文稿。
+    void SetPendingOpenPath(const std::wstring& path)
+    {
+        pendingOpenPath_ = path;
+    }
+
+    // 路径不可用时仍打开界面，ready 后提示，不静默失败。
+    void SetPendingOpenError(const std::wstring& message)
+    {
+        pendingOpenError_ = message;
+    }
+
     bool CreateMainWindow()
     {
         WNDCLASSEXW windowClass{};
@@ -1488,6 +1500,11 @@ private:
                     const std::filesystem::path pending(pendingOpenPath_);
                     pendingOpenPath_.clear();
                     OpenMarkdownDocument(pending);
+                }
+                else if (!pendingOpenError_.empty())
+                {
+                    PostError(pendingOpenError_);
+                    pendingOpenError_.clear();
                 }
             }
         }
@@ -2439,6 +2456,7 @@ private:
     std::wstring currentAssetDirectory_;
     std::wstring currentSourceName_ = L"未命名.md";
     std::wstring pendingOpenPath_;
+    std::wstring pendingOpenError_;
     std::wstring lastOpenedPath_;
     std::wstring lastExportPath_;
     ULONGLONG lastOpenedTick_ = 0;
@@ -2631,6 +2649,27 @@ int WINAPI wWinMain(
     int exitCode = 1;
     {
         NativeApplication application(instance);
+        if (parsed.invocation.action == inkstone::CliAction::GuiOpen)
+        {
+            // CLI-02：唯一位置参数按当前工作目录绝对化。存在且扩展名
+            // 支持时交给页面自动打开；否则仍开界面，ready 后提示。
+            const std::filesystem::path openPath(parsed.invocation.openPath);
+            std::error_code error;
+            const std::filesystem::path absolute =
+                std::filesystem::absolute(openPath, error);
+            if (error ||
+                !std::filesystem::is_regular_file(absolute, error) ||
+                error ||
+                !IsMarkdownPath(absolute))
+            {
+                application.SetPendingOpenError(
+                    L"无法打开该文件：请选择 .md、.markdown 或 .txt 文件。");
+            }
+            else
+            {
+                application.SetPendingOpenPath(absolute.wstring());
+            }
+        }
         if (application.CreateMainWindow())
         {
             exitCode = application.Run();
