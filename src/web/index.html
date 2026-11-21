@@ -1,0 +1,180 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <!-- CSP：default-src 保持 'none'。script-src 只允许 'unsafe-inline'，不得再放宽到远程脚本。
+       img-src 仍含 http:，产品尚未确认去掉明文图片，先保留。 -->
+  <meta http-equiv="Content-Security-Policy"
+        content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src data: https: http:; font-src data:;">
+  <title>墨印 · Markdown 转 PDF</title>
+  <!-- 数学公式样式：原生宿主会用内嵌的 KaTeX CSS（字体已 base64 内联）替换该占位符。 -->
+  <style>__INKSTONE_KATEX_CSS__</style>
+  <!-- 数学公式脚本：必须随页面（DOCTYPE 之后）加载，不能放进 AddScriptToExecuteOnDocumentCreated。
+       后者在 HTML 解析前执行，此时 document 仍可能是 about:blank / quirks mode，
+       KaTeX 会永久禁用 window.katex.render，导致公式只显示源码或报错。 -->
+  <script>__INKSTONE_KATEX_JS__</script>
+  <style>
+/*__INKSTONE_APP_CSS__*/
+  </style>
+</head>
+<body>
+  <div class="app" id="app">
+    <header class="app-header">
+      <div class="brand">
+        <img class="brand-mark" src="__INKSTONE_BRAND_LOGO__" alt="" aria-hidden="true">
+        <div class="brand-name">
+          <strong>墨印</strong>
+          <span>Markdown → PDF Atelier</span>
+        </div>
+      </div>
+      <div class="host-status" id="hostStatus" aria-live="polite">
+        <span class="status-dot" aria-hidden="true"></span>
+        <span id="hostStatusText">正在连接本地转换器</span>
+      </div>
+    </header>
+
+    <main class="app-main">
+      <aside class="sidebar">
+        <p class="section-label">01 / 文稿</p>
+        <div class="drop-zone" id="dropZone" role="button" tabindex="0" aria-label="选择或拖入 Markdown 文件。两种方式都会解析相对路径图片">
+          <div class="drop-content">
+            <div class="file-icon" aria-hidden="true">MD</div>
+            <div class="drop-copy">
+              <span class="drop-title" id="fileName">欢迎使用.md</span>
+              <span class="drop-hint">拖入文件，或点击这里选择<br>支持 .md / .markdown / .txt，相对路径图片可用</span>
+            </div>
+          </div>
+        </div>
+
+        <section class="editor-block" aria-labelledby="editorLabel">
+          <div class="section-heading">
+            <p class="section-label" id="editorLabel">02 / 内容</p>
+            <span class="editor-count" id="editorCount">0 字符</span>
+          </div>
+          <textarea class="editor" id="editor" spellcheck="false" aria-label="Markdown 内容"></textarea>
+        </section>
+
+        <section class="settings-block" aria-labelledby="settingsLabel">
+          <div class="section-heading">
+            <p class="section-label" id="settingsLabel">03 / 排版</p>
+          </div>
+          <div class="settings-grid">
+            <div class="field">
+              <label for="themeSelect">文档风格</label>
+              <div class="select-wrap">
+                <select id="themeSelect">
+                  <option value="classic">典雅书卷</option>
+                  <option value="minimal">现代简洁</option>
+                  <option value="academic">学术论文</option>
+                  <option value="business">商务报告</option>
+                  <option value="editorial">杂志专栏</option>
+                  <option value="technical">技术手册</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="paperSelect">纸张</label>
+              <div class="select-wrap">
+                <select id="paperSelect">
+                  <option value="a4">A4</option>
+                  <option value="letter">Letter</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="orientationSelect">方向</label>
+              <div class="select-wrap">
+                <select id="orientationSelect">
+                  <option value="portrait">纵向</option>
+                  <option value="landscape">横向</option>
+                </select>
+              </div>
+            </div>
+            <div class="field">
+              <label for="marginSelect">页边距</label>
+              <div class="select-wrap">
+                <select id="marginSelect">
+                  <option value="normal">标准</option>
+                  <option value="narrow">窄</option>
+                  <option value="wide">宽</option>
+                </select>
+              </div>
+            </div>
+          </div>
+          <div class="accent-field">
+            <div class="accent-heading">
+              <span id="accentLabel">强调色</span>
+              <strong id="accentName" aria-live="polite">朱砂</strong>
+            </div>
+            <div class="color-palette" role="group" aria-labelledby="accentLabel">
+              <button class="color-swatch" type="button" style="--swatch: #b3422f" data-value="#b3422f" data-name="朱砂" aria-label="朱砂红" aria-pressed="true"></button>
+              <button class="color-swatch" type="button" style="--swatch: #2f6f64" data-value="#2f6f64" data-name="松石" aria-label="松石绿" aria-pressed="false"></button>
+              <button class="color-swatch" type="button" style="--swatch: #315b7d" data-value="#315b7d" data-name="靛青" aria-label="靛青蓝" aria-pressed="false"></button>
+              <button class="color-swatch" type="button" style="--swatch: #73556f" data-value="#73556f" data-name="紫檀" aria-label="紫檀紫" aria-pressed="false"></button>
+              <button class="color-swatch" type="button" style="--swatch: #98631b" data-value="#98631b" data-name="琥珀" aria-label="琥珀金" aria-pressed="false"></button>
+            </div>
+          </div>
+        </section>
+
+        <button class="export-button" id="exportButton" type="button" aria-busy="false">
+          <svg class="export-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3v12m0 0 4-4m-4 4-4-4M5 16v4h14v-4"></path>
+          </svg>
+          <span id="exportButtonText">导出 PDF</span>
+        </button>
+        <span class="sr-only" id="exportLive" aria-live="polite" aria-atomic="true"></span>
+        <button class="reveal-export" id="revealExportButton" type="button" hidden>在资源管理器中显示</button>
+        <p class="export-status" id="exportStatus" hidden></p>
+        <p class="privacy-note">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 5 6v5c0 4.4 2.8 8.1 7 10 4.2-1.9 7-5.6 7-10V6l-7-3Z"></path></svg>
+          <span>文稿只在本机处理；网络图片会从原地址下载后嵌入。</span>
+        </p>
+        <details class="limits-note">
+          <summary>限制说明</summary>
+          <ul>
+            <li>拖入与「选择文件」都会按文稿所在目录加载相对路径图片。若某次拖放没有拿到路径，请改用「选择文件」。</li>
+            <li>Markdown 里的原始 HTML 不会渲染。</li>
+            <li>货币金额（如 $100 与 $200）会保持原文，不当作公式。</li>
+            <li>Mermaid 节点标签中的公式不会排版，只显示原文。</li>
+          </ul>
+        </details>
+      </aside>
+
+      <section class="preview-panel" aria-label="PDF 预览">
+        <div class="preview-toolbar">
+          <div class="preview-title">
+            <strong id="previewFileName">欢迎使用.md</strong>
+          </div>
+          <div class="zoom-controls" role="group" aria-label="预览缩放">
+            <button class="zoom-button" id="zoomOut" type="button" aria-label="缩小">−</button>
+            <span class="zoom-value" id="zoomValue" aria-live="polite" aria-atomic="true">72%</span>
+            <button class="zoom-button" id="zoomIn" type="button" aria-label="放大">+</button>
+          </div>
+        </div>
+
+        <div class="paper-stage" id="paperStage">
+          <article class="paper-frame" id="paper" data-theme="classic" data-paper="a4" data-orientation="portrait" data-margin="normal">
+            <div class="paper-head">
+              <span id="paperFileName">欢迎使用.md</span>
+              <span class="page-stamp">MD / PDF</span>
+            </div>
+            <div class="paper-body" id="preview">
+              <div class="empty-preview">正在准备纸张…</div>
+            </div>
+          </article>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" aria-atomic="true"></div>
+
+    <script>
+    (() => {
+      "use strict";
+/*__INKSTONE_APP_JS__*/
+    })();
+  </script>
+</body>
+</html>

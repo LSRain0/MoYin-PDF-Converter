@@ -1,0 +1,12 @@
+bin/
+obj/
+publish/
+dist/
+tmp/
+.vs/
+*.user
+*.suo
+*.log
+native/generated/
+native/obj/
+native/build/

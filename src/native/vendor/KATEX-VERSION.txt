@@ -1,0 +1,5 @@
+katex 0.16.45
+来源：npm pack katex@0.16.45 → package/dist（katex.min.js、katex.min.css、fonts/、LICENSE）
+生成：.\vendor-katex.ps1 -KatexDistDirectory <package/dist>
+改写：katex.min.css 中 20 个 @font-face 已内联为 data:font/woff2;base64，
+      并移除 woff/ttf 备用源（应用以 about:blank 载入，相对字体地址无法解析）。

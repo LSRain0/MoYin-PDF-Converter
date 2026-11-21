@@ -9,11 +9,8 @@ $outputExecutable = Join-Path $OutputDirectory "InkstonePdf.exe"
 & $nativeBuild -Configuration Release -OutputDirectory $OutputDirectory
 
 if (-not (Test-Path -LiteralPath $outputExecutable)) {
-    throw "原生构建没有生成预期文件：$outputExecutable"
+    throw "Native build did not produce expected file: $outputExecutable"
 }
 
-$sizeMiB = [Math]::Round(
-    (Get-Item -LiteralPath $outputExecutable).Length / 1MB,
-    2
-)
-Write-Host "发布完成：$outputExecutable（$sizeMiB MiB）"
+$sizeMiB = [Math]::Round((Get-Item -LiteralPath $outputExecutable).Length / 1MB, 2)
+Write-Host "Publish done: $outputExecutable ($sizeMiB MiB)"

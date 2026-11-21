@@ -1,0 +1,11 @@
+#include "resources.h"
+
+IDI_INKSTONE_PDF ICON "../Assets/InkstonePdf.ico"
+IDR_WEB_UI RCDATA "generated/web-ui.html"
+IDR_MARKED_JS RCDATA "vendor/marked.umd.js"
+IDR_DOMPURIFY_JS RCDATA "vendor/purify.min.js"
+IDR_MERMAID_JS RCDATA "vendor/mermaid.min.js"
+IDR_KATEX_JS RCDATA "vendor/katex.min.js"
+IDR_KATEX_CSS RCDATA "vendor/katex.min.css"
+IDR_WEBVIEW2_LOADER RCDATA "generated/WebView2Loader.dll"
+IDR_BRAND_LOGO RCDATA "../Assets/InkstoneBrandMark.png"

@@ -13,7 +13,7 @@ $webView2Version = "1.0.4078.44"
 
 foreach ($command in @("dotnet", "g++", "windres")) {
     if (-not (Get-Command $command -ErrorAction SilentlyContinue)) {
-        throw "未找到 $command。原生构建需要 .NET 8 SDK（仅用于还原 WebView2 SDK）和 MinGW-w64。"
+        throw "Missing $command. Native build needs .NET 8 SDK (WebView2 restore) and MinGW-w64."
     }
 }
 
@@ -21,7 +21,7 @@ $compilerPath = (Get-Command "g++.exe").Source
 $mingwRoot = Split-Path (Split-Path $compilerPath -Parent) -Parent
 $staticCppRuntime = Join-Path $mingwRoot "lib\libstdc++.a"
 if (-not (Test-Path -LiteralPath $staticCppRuntime)) {
-    throw "未找到 MinGW 静态 C++ 运行库：$staticCppRuntime"
+    throw "Missing MinGW static C++ runtime: $staticCppRuntime"
 }
 
 dotnet restore $dependencyProject --locked-mode
@@ -34,12 +34,14 @@ $webView2Loader = Join-Path $webView2Root "build\native\x64\WebView2Loader.dll"
 
 if (-not (Test-Path -LiteralPath $webView2Header) -or
     -not (Test-Path -LiteralPath $webView2Loader)) {
-    throw "WebView2 SDK 还原不完整：$webView2Root"
+    throw "WebView2 SDK restore incomplete: $webView2Root"
 }
 
 New-Item -ItemType Directory -Path $generatedDirectory, $objectDirectory, $OutputDirectory -Force | Out-Null
 Copy-Item -LiteralPath $webView2Header -Destination (Join-Path $generatedDirectory "WebView2.h") -Force
 Copy-Item -LiteralPath $webView2Loader -Destination (Join-Path $generatedDirectory "WebView2Loader.dll") -Force
+
+& (Join-Path $PSScriptRoot "web\build-ui.ps1")
 
 $resourceObject = Join-Path $objectDirectory "resources.o"
 $outputExecutable = Join-Path $OutputDirectory "InkstonePdf.exe"
@@ -51,7 +53,7 @@ try {
         --output $resourceObject `
         --output-format=coff
     if ($LASTEXITCODE -ne 0) {
-        throw "资源编译失败，退出码：$LASTEXITCODE"
+        throw "Resource compile failed, exit: $LASTEXITCODE"
     }
 
     $optimizationFlags = if ($Configuration -eq "Release") {
@@ -91,11 +93,11 @@ try {
 
     & g++.exe @compilerArguments
     if ($LASTEXITCODE -ne 0) {
-        throw "原生编译失败，退出码：$LASTEXITCODE"
+        throw "Native compile failed, exit: $LASTEXITCODE"
     }
 }
 finally {
     Pop-Location
 }
 
-Write-Host "原生构建完成：$outputExecutable"
+Write-Host "Native build done: $outputExecutable"

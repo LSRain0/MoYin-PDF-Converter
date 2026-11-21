@@ -10,3 +10,6 @@ tmp/
 native/generated/
 native/obj/
 native/build/
+/InkstonePdf.exe
+artifacts/
+output/

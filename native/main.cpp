@@ -1,5 +1,7 @@
 #include <windows.h>
 #include <commdlg.h>
+#include <ole2.h>
+#include <shellapi.h>
 #include <shlwapi.h>
 
 #include <WebView2.h>
@@ -10,9 +12,11 @@
 #include <filesystem>
 #include <fstream>
 #include <functional>
+#include <memory>
 #include <sstream>
 #include <string>
 #include <string_view>
+#include <unordered_set>
 #include <vector>
 
 #include "resources.h"
@@ -555,6 +559,21 @@ std::string Base64Encode(std::string_view input)
     return output;
 }
 
+bool ReplaceToken(
+    std::string& text,
+    std::string_view token,
+    std::string_view replacement)
+{
+    const std::size_t position = text.find(token);
+    if (position == std::string::npos)
+    {
+        return false;
+    }
+
+    text.replace(position, token.size(), replacement);
+    return true;
+}
+
 std::wstring FormatError(HRESULT result)
 {
     std::wostringstream stream;
@@ -788,6 +807,130 @@ bool JsonBooleanValue(const std::wstring& json, std::wstring_view key)
            json.compare(valuePosition, 4, L"true") == 0;
 }
 
+bool IsMarkdownPath(const std::filesystem::path& path)
+{
+    std::wstring extension = path.extension().wstring();
+    std::transform(
+        extension.begin(),
+        extension.end(),
+        extension.begin(),
+        towlower);
+    return extension == L".md" ||
+        extension == L".markdown" ||
+        extension == L".txt";
+}
+
+bool HasFileDrop(IDataObject* dataObject)
+{
+    if (!dataObject)
+    {
+        return false;
+    }
+    FORMATETC format{};
+    format.cfFormat = CF_HDROP;
+    format.dwAspect = DVASPECT_CONTENT;
+    format.lindex = -1;
+    format.tymed = TYMED_HGLOBAL;
+    return SUCCEEDED(dataObject->QueryGetData(&format));
+}
+
+std::wstring PathFromAdditionalObjects(
+    ICoreWebView2WebMessageReceivedEventArgs* arguments)
+{
+    if (!arguments)
+    {
+        return {};
+    }
+
+    ComPtr<ICoreWebView2WebMessageReceivedEventArgs2> arguments2;
+    if (FAILED(arguments->QueryInterface(
+            IID_ICoreWebView2WebMessageReceivedEventArgs2,
+            reinterpret_cast<void**>(arguments2.Put()))) ||
+        !arguments2)
+    {
+        return {};
+    }
+
+    ComPtr<ICoreWebView2ObjectCollectionView> objects;
+    if (FAILED(arguments2->get_AdditionalObjects(objects.Put())) || !objects)
+    {
+        return {};
+    }
+
+    UINT32 count = 0;
+    if (FAILED(objects->get_Count(&count)) || count == 0)
+    {
+        return {};
+    }
+
+    for (UINT32 index = 0; index < count; ++index)
+    {
+        ComPtr<IUnknown> object;
+        if (FAILED(objects->GetValueAtIndex(index, object.Put())) || !object)
+        {
+            continue;
+        }
+
+        ComPtr<ICoreWebView2File> file;
+        if (FAILED(object->QueryInterface(
+                IID_ICoreWebView2File,
+                reinterpret_cast<void**>(file.Put()))) ||
+            !file)
+        {
+            continue;
+        }
+
+        LPWSTR rawPath = nullptr;
+        if (FAILED(file->get_Path(&rawPath)) || !rawPath)
+        {
+            continue;
+        }
+        std::wstring path(rawPath);
+        CoTaskMemFree(rawPath);
+        if (!path.empty() && IsMarkdownPath(path))
+        {
+            return path;
+        }
+    }
+    return {};
+}
+
+class NativeApplication;
+
+class FileDropTarget final : public IDropTarget
+{
+public:
+    explicit FileDropTarget(NativeApplication* application) : application_(application)
+    {
+    }
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** object) override;
+    ULONG STDMETHODCALLTYPE AddRef() override;
+    ULONG STDMETHODCALLTYPE Release() override;
+    HRESULT STDMETHODCALLTYPE DragEnter(
+        IDataObject* dataObject,
+        DWORD keyState,
+        POINTL point,
+        DWORD* effect) override;
+    HRESULT STDMETHODCALLTYPE DragOver(
+        DWORD keyState,
+        POINTL point,
+        DWORD* effect) override;
+    HRESULT STDMETHODCALLTYPE DragLeave() override;
+    HRESULT STDMETHODCALLTYPE Drop(
+        IDataObject* dataObject,
+        DWORD keyState,
+        POINTL point,
+        DWORD* effect) override;
+
+private:
+    ~FileDropTarget() = default;
+
+    LONG references_ = 1;
+    bool acceptsDrop_ = false;
+    NativeApplication* application_ = nullptr;
+};
+
 int JsonIntegerValue(const std::wstring& json, std::wstring_view key)
 {
     const std::wstring marker = L"\"" + std::wstring(key) + L"\"";
@@ -818,6 +961,7 @@ public:
 
     ~NativeApplication()
     {
+        ShutdownFileDrop();
         webView_.Reset();
         controller_.Reset();
         environment_.Reset();
@@ -889,6 +1033,7 @@ public:
 
         SendMessageW(window_, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(windowClass.hIcon));
         SendMessageW(window_, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(windowClass.hIconSm));
+        DragAcceptFiles(window_, TRUE);
         ShowWindow(window_, SW_SHOW);
         UpdateWindow(window_);
         return InitializeWebView();
@@ -906,6 +1051,8 @@ public:
     }
 
 private:
+    friend class FileDropTarget;
+
     using CreateEnvironmentFunction = HRESULT(STDAPICALLTYPE*)(
         PCWSTR,
         PCWSTR,
@@ -940,6 +1087,10 @@ private:
         {
         case WM_SIZE:
             application->ResizeWebView();
+            application->AttachFileDropWindows();
+            return 0;
+        case WM_DROPFILES:
+            application->HandleWmDropFiles(reinterpret_cast<HDROP>(wParam));
             return 0;
         case WM_GETMINMAXINFO:
         {
@@ -962,6 +1113,7 @@ private:
             return 0;
         }
         case WM_DESTROY:
+            application->ShutdownFileDrop();
             PostQuitMessage(0);
             return 0;
         default:
@@ -1083,6 +1235,9 @@ private:
 
         ResizeWebView();
         controller_->put_IsVisible(TRUE);
+        controller_->QueryInterface(
+            IID_ICoreWebView2Controller4,
+            reinterpret_cast<void**>(controller4_.Put()));
 
         ComPtr<ICoreWebView2Settings> settings;
         if (SUCCEEDED(webView_->get_Settings(settings.Put())) && settings)
@@ -1130,11 +1285,18 @@ private:
             return resourceEventResult;
         }
 
+        InstallFileDrop();
+
+        // KaTeX 不在此处注入：它在加载时检查 document.compatMode，
+        // DocumentCreated 脚本早于 DOCTYPE 解析，会误判 quirks 并禁用 render。
+        // KaTeX 改为随页面占位符 __INKSTONE_KATEX_JS__ 在 NavigateToString 后加载。
         const std::string script =
             LoadTextResource(IDR_MARKED_JS) +
             "\n//# sourceURL=inkstone-marked.js\n" +
             LoadTextResource(IDR_DOMPURIFY_JS) +
-            "\n//# sourceURL=inkstone-dompurify.js\n";
+            "\n//# sourceURL=inkstone-dompurify.js\n" +
+            LoadTextResource(IDR_MERMAID_JS) +
+            "\n//# sourceURL=inkstone-mermaid.js\n";
         const std::wstring wideScript = Utf8ToWide(script);
         if (wideScript.empty())
         {
@@ -1153,10 +1315,14 @@ private:
                 }
 
                 std::string pageSource = LoadTextResource(IDR_WEB_UI);
+                if (pageSource.empty())
+                {
+                    ShowStartupError(L"无法载入内嵌应用界面。");
+                    return E_FAIL;
+                }
+
                 const auto brandLogo = LoadBinaryResource(IDR_BRAND_LOGO);
-                constexpr std::string_view brandLogoToken = "__INKSTONE_BRAND_LOGO__";
-                const std::size_t brandLogoPosition = pageSource.find(brandLogoToken);
-                if (brandLogo.empty() || brandLogoPosition == std::string::npos)
+                if (brandLogo.empty())
                 {
                     ShowStartupError(L"无法载入内嵌品牌图标。");
                     return E_FAIL;
@@ -1167,10 +1333,39 @@ private:
                     Base64Encode(std::string_view(
                         reinterpret_cast<const char*>(brandLogo.data()),
                         brandLogo.size()));
-                pageSource.replace(
-                    brandLogoPosition,
-                    brandLogoToken.size(),
-                    brandLogoData);
+                if (!ReplaceToken(
+                        pageSource,
+                        "__INKSTONE_BRAND_LOGO__",
+                        brandLogoData))
+                {
+                    ShowStartupError(L"应用界面缺少品牌图标占位符。");
+                    return E_FAIL;
+                }
+
+                const std::string katexStyles = LoadTextResource(IDR_KATEX_CSS);
+                if (!ReplaceToken(
+                        pageSource,
+                        "__INKSTONE_KATEX_CSS__",
+                        katexStyles))
+                {
+                    ShowStartupError(L"应用界面缺少数学公式样式占位符。");
+                    return E_FAIL;
+                }
+
+                const std::string katexScript = LoadTextResource(IDR_KATEX_JS);
+                if (katexScript.empty())
+                {
+                    ShowStartupError(L"无法载入内嵌数学公式组件。");
+                    return E_FAIL;
+                }
+                if (!ReplaceToken(
+                        pageSource,
+                        "__INKSTONE_KATEX_JS__",
+                        katexScript))
+                {
+                    ShowStartupError(L"应用界面缺少数学公式脚本占位符。");
+                    return E_FAIL;
+                }
 
                 const std::wstring page = Utf8ToWide(pageSource);
                 if (page.empty())
@@ -1178,6 +1373,7 @@ private:
                     ShowStartupError(L"无法载入内嵌应用界面。");
                     return E_FAIL;
                 }
+                AttachFileDropWindows();
                 return webView_->NavigateToString(page.c_str());
             });
         const HRESULT scriptResult =
@@ -1205,11 +1401,37 @@ private:
 
         if (type == L"ready")
         {
+            pageReady_ = true;
             PostString(L"host-ready");
+            if (!pendingOpenPath_.empty())
+            {
+                const std::filesystem::path pending(pendingOpenPath_);
+                pendingOpenPath_.clear();
+                OpenMarkdownDocument(pending);
+            }
         }
         else if (type == L"select-file")
         {
             SelectMarkdownFile();
+        }
+        else if (type == L"open-dropped-file")
+        {
+            const std::wstring path = PathFromAdditionalObjects(arguments);
+            if (!path.empty())
+            {
+                OpenMarkdownDocument(std::filesystem::path(path));
+            }
+            else
+            {
+                PostString(L"drop-fallback");
+            }
+        }
+        else if (type == L"reveal-export")
+        {
+            if (lastExportSucceeded_ && !lastExportPath_.empty())
+            {
+                RevealInExplorer(lastExportPath_);
+            }
         }
         else if (type == L"set-document-name")
         {
@@ -1562,15 +1784,49 @@ private:
             return;
         }
 
-        const std::filesystem::path selectedPath(pathBuffer.data());
+        OpenMarkdownDocument(std::filesystem::path(pathBuffer.data()));
+    }
+
+    void OpenMarkdownDocument(const std::filesystem::path& selectedPath)
+    {
+        const std::wstring key = selectedPath.wstring();
+        if (key.empty())
+        {
+            return;
+        }
+
+        std::error_code error;
+        if (!std::filesystem::is_regular_file(selectedPath, error) || error)
+        {
+            PostError(L"无法打开该文件。");
+            return;
+        }
+
+        if (!pageReady_ || !webView_)
+        {
+            pendingOpenPath_ = key;
+            return;
+        }
+
+        const ULONGLONG now = GetTickCount64();
+        if (key == lastOpenedPath_ &&
+            now >= lastOpenedTick_ &&
+            now - lastOpenedTick_ < 1000)
+        {
+            return;
+        }
+
         const std::string markdown = ReadDocument(selectedPath);
-        if (markdown.empty() && std::filesystem::file_size(selectedPath) > 0)
+        const auto fileSize = std::filesystem::file_size(selectedPath, error);
+        if (markdown.empty() && !error && fileSize > 0)
         {
             PostError(L"文件读取失败。");
             return;
         }
 
-        currentSourcePath_ = selectedPath.wstring();
+        lastOpenedPath_ = key;
+        lastOpenedTick_ = now;
+        currentSourcePath_ = key;
         currentSourceName_ = selectedPath.filename().wstring();
         SetAssetMapping(selectedPath.parent_path().wstring());
 
@@ -1595,6 +1851,9 @@ private:
 
     void ExportPdf(const std::wstring& message)
     {
+        lastExportSucceeded_ = false;
+        lastExportPath_.clear();
+
         std::wstring outputName = currentSourceName_.empty()
             ? L"未命名.pdf"
             : std::filesystem::path(currentSourceName_).replace_extension(L".pdf").wstring();
@@ -1625,7 +1884,13 @@ private:
 
         if (!GetSaveFileNameW(&dialog))
         {
-            PostString(L"export-state|0|0|1|");
+            PostExportState(
+                false,
+                false,
+                true,
+                L"已取消导出，未写入文件。",
+                L"",
+                L"cancelled");
             return;
         }
 
@@ -1681,27 +1946,48 @@ private:
         settings->put_MarginLeft(margin);
         settings->put_MarginRight(margin);
 
-        PostExportState(true, false, false, L"正在排版并生成 PDF…");
-
         const std::wstring outputPath(pathBuffer.data());
+        PostExportState(true, false, false, L"正在写入 PDF…", outputPath, L"writing");
+
+        const auto posted = std::make_shared<std::atomic<bool>>(false);
+        const auto finish = [this, failedImages, outputPath, posted](
+                                HRESULT printResult,
+                                BOOL printed) {
+            if (posted->exchange(true))
+            {
+                return;
+            }
+            if (SUCCEEDED(printResult) && printed)
+            {
+                const bool partial = failedImages > 0;
+                const std::wstring messageText = partial
+                    ? L"PDF 已生成，但有 " + std::to_wstring(failedImages) +
+                          L" 张图片未能加载。文件：" + outputPath
+                    : L"PDF 已生成：" + outputPath;
+                lastExportPath_ = outputPath;
+                lastExportSucceeded_ = true;
+                PostExportState(
+                    false,
+                    true,
+                    false,
+                    messageText,
+                    outputPath,
+                    partial ? L"partial" : L"success");
+                return;
+            }
+
+            lastExportPath_.clear();
+            lastExportSucceeded_ = false;
+            const std::wstring messageText = FAILED(printResult)
+                ? L"PDF 生成失败（" + FormatError(printResult) +
+                      L"）。请检查输出路径是否可写后重试。"
+                : L"PDF 生成失败，打印未完成。请检查输出路径后重试。";
+            PostExportState(false, false, false, messageText, L"", L"failed");
+        };
+
         auto* handler = new PrintCompletedHandler(
-            [this, failedImages](HRESULT printResult, BOOL printed) {
-                if (SUCCEEDED(printResult) && printed)
-                {
-                    const std::wstring messageText = failedImages > 0
-                        ? L"PDF 已生成，但有 " + std::to_wstring(failedImages) +
-                              L" 张图片加载失败。"
-                        : L"PDF 已生成";
-                    PostExportState(false, true, false, messageText);
-                }
-                else
-                {
-                    PostExportState(
-                        false,
-                        false,
-                        false,
-                        L"PDF 生成失败，请检查输出路径后重试。");
-                }
+            [finish](HRESULT printResult, BOOL printed) {
+                finish(printResult, printed);
                 return S_OK;
             });
         const HRESULT printResult =
@@ -1710,11 +1996,193 @@ private:
 
         if (FAILED(printResult))
         {
-            PostExportState(
-                false,
-                false,
-                false,
-                L"PDF 生成失败，错误：" + FormatError(printResult));
+            finish(printResult, FALSE);
+        }
+    }
+
+    void InstallFileDrop()
+    {
+        if (!dropTarget_)
+        {
+            dropTarget_ = new FileDropTarget(this);
+        }
+        AttachFileDropWindows();
+    }
+
+    void AttachFileDropWindows()
+    {
+        if (!window_ || !dropTarget_)
+        {
+            return;
+        }
+
+        RegisterHostDrop(window_);
+        if (controller4_ && !externalDropSuppressed_)
+        {
+            controller4_->put_AllowExternalDrop(FALSE);
+        }
+        EnumChildWindows(
+            window_,
+            &NativeApplication::EnumDropChild,
+            reinterpret_cast<LPARAM>(this));
+        if (ChildDropCount() > 0)
+        {
+            externalDropSuppressed_ = true;
+            return;
+        }
+        if (!externalDropSuppressed_ && controller4_)
+        {
+            // 子窗口还没出现，或无法接管拖放。把外部拖放交回页面，
+            // 页面会用 postMessageWithAdditionalObjects 把 File 交给宿主取路径。
+            controller4_->put_AllowExternalDrop(TRUE);
+        }
+    }
+
+    bool RegisterHostDrop(HWND hwnd)
+    {
+        if (!hwnd || !dropTarget_)
+        {
+            return false;
+        }
+        if (registeredDropWindows_.count(hwnd) != 0)
+        {
+            return true;
+        }
+
+        HRESULT result = RegisterDragDrop(hwnd, dropTarget_);
+        if (result == DRAGDROP_E_ALREADYREGISTERED)
+        {
+            RevokeDragDrop(hwnd);
+            result = RegisterDragDrop(hwnd, dropTarget_);
+        }
+        if (FAILED(result))
+        {
+            return false;
+        }
+
+        registeredDropWindows_.insert(hwnd);
+        DragAcceptFiles(hwnd, TRUE);
+        return true;
+    }
+
+    std::size_t ChildDropCount() const
+    {
+        std::size_t count = 0;
+        for (HWND hwnd : registeredDropWindows_)
+        {
+            if (hwnd != window_)
+            {
+                ++count;
+            }
+        }
+        return count;
+    }
+
+    static BOOL CALLBACK EnumDropChild(HWND child, LPARAM parameter)
+    {
+        auto* application = reinterpret_cast<NativeApplication*>(parameter);
+        if (application)
+        {
+            application->RegisterHostDrop(child);
+        }
+        return TRUE;
+    }
+
+    void ShutdownFileDrop()
+    {
+        dropHover_ = false;
+        for (HWND hwnd : registeredDropWindows_)
+        {
+            RevokeDragDrop(hwnd);
+        }
+        registeredDropWindows_.clear();
+        if (dropTarget_)
+        {
+            dropTarget_->Release();
+            dropTarget_ = nullptr;
+        }
+    }
+
+    void SetDropHover(bool active)
+    {
+        if (dropHover_ == active)
+        {
+            return;
+        }
+        dropHover_ = active;
+        PostString(active ? L"drop-hover|1" : L"drop-hover|0");
+    }
+
+    void HandleWmDropFiles(HDROP drop)
+    {
+        HandleDroppedFiles(drop);
+        if (drop)
+        {
+            DragFinish(drop);
+        }
+    }
+
+    void HandleDroppedFiles(HDROP drop)
+    {
+        SetDropHover(false);
+        if (!drop)
+        {
+            return;
+        }
+
+        const UINT count = DragQueryFileW(drop, 0xFFFFFFFF, nullptr, 0);
+        std::wstring chosen;
+        UINT seen = 0;
+        for (UINT index = 0; index < count; ++index)
+        {
+            const UINT length = DragQueryFileW(drop, index, nullptr, 0);
+            if (length == 0)
+            {
+                continue;
+            }
+            std::vector<wchar_t> buffer(static_cast<std::size_t>(length) + 1, L'\0');
+            DragQueryFileW(drop, index, buffer.data(), length + 1);
+            const std::wstring path(buffer.data());
+            ++seen;
+            std::error_code error;
+            if (std::filesystem::is_directory(path, error))
+            {
+                continue;
+            }
+            if (IsMarkdownPath(path))
+            {
+                chosen = std::move(path);
+                break;
+            }
+        }
+
+        if (chosen.empty())
+        {
+            PostError(seen == 0
+                ? L"没有读到可打开的文件。"
+                : L"请拖入 .md、.markdown 或 .txt 文件。");
+            return;
+        }
+        OpenMarkdownDocument(std::filesystem::path(chosen));
+    }
+
+    void RevealInExplorer(const std::wstring& path)
+    {
+        if (path.empty() || !lastExportSucceeded_)
+        {
+            return;
+        }
+        const std::wstring parameters = L"/select,\"" + path + L"\"";
+        const auto launched = ShellExecuteW(
+            window_,
+            L"open",
+            L"explorer.exe",
+            parameters.c_str(),
+            nullptr,
+            SW_SHOWNORMAL);
+        if (reinterpret_cast<INT_PTR>(launched) <= 32)
+        {
+            PostError(L"无法打开资源管理器。");
         }
     }
 
@@ -1736,7 +2204,9 @@ private:
         bool busy,
         bool success,
         bool cancelled,
-        const std::wstring& message)
+        const std::wstring& message,
+        const std::wstring& path = L"",
+        const std::wstring& outcome = L"")
     {
         const std::string packed =
             "export-state|" +
@@ -1746,7 +2216,11 @@ private:
             "|" +
             std::string(cancelled ? "1" : "0") +
             "|" +
-            Base64Encode(WideToUtf8(message));
+            Base64Encode(WideToUtf8(message)) +
+            "|" +
+            Base64Encode(WideToUtf8(path)) +
+            "|" +
+            WideToUtf8(outcome);
         PostString(Utf8ToWide(packed));
     }
 
@@ -1781,7 +2255,128 @@ private:
     std::wstring currentSourcePath_;
     std::wstring currentAssetDirectory_;
     std::wstring currentSourceName_ = L"未命名.md";
+    std::wstring pendingOpenPath_;
+    std::wstring lastOpenedPath_;
+    std::wstring lastExportPath_;
+    ULONGLONG lastOpenedTick_ = 0;
+    bool pageReady_ = false;
+    bool lastExportSucceeded_ = false;
+    bool dropHover_ = false;
+    bool externalDropSuppressed_ = false;
+    FileDropTarget* dropTarget_ = nullptr;
+    ComPtr<ICoreWebView2Controller4> controller4_;
+    std::unordered_set<HWND> registeredDropWindows_;
 };
+
+HRESULT STDMETHODCALLTYPE FileDropTarget::QueryInterface(REFIID iid, void** object)
+{
+    if (!object)
+    {
+        return E_POINTER;
+    }
+    if (IsEqualIID(iid, IID_IUnknown) || IsEqualIID(iid, IID_IDropTarget))
+    {
+        *object = static_cast<IDropTarget*>(this);
+        AddRef();
+        return S_OK;
+    }
+    *object = nullptr;
+    return E_NOINTERFACE;
+}
+
+ULONG STDMETHODCALLTYPE FileDropTarget::AddRef()
+{
+    return static_cast<ULONG>(InterlockedIncrement(&references_));
+}
+
+ULONG STDMETHODCALLTYPE FileDropTarget::Release()
+{
+    const auto references = static_cast<ULONG>(InterlockedDecrement(&references_));
+    if (references == 0)
+    {
+        delete this;
+    }
+    return references;
+}
+
+HRESULT STDMETHODCALLTYPE FileDropTarget::DragEnter(
+    IDataObject* dataObject,
+    DWORD,
+    POINTL,
+    DWORD* effect)
+{
+    acceptsDrop_ = HasFileDrop(dataObject);
+    if (effect)
+    {
+        *effect = acceptsDrop_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
+    if (acceptsDrop_ && application_)
+    {
+        application_->SetDropHover(true);
+    }
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE FileDropTarget::DragOver(DWORD, POINTL, DWORD* effect)
+{
+    if (effect)
+    {
+        *effect = acceptsDrop_ ? DROPEFFECT_COPY : DROPEFFECT_NONE;
+    }
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE FileDropTarget::DragLeave()
+{
+    if (acceptsDrop_ && application_)
+    {
+        application_->SetDropHover(false);
+    }
+    acceptsDrop_ = false;
+    return S_OK;
+}
+
+HRESULT STDMETHODCALLTYPE FileDropTarget::Drop(
+    IDataObject* dataObject,
+    DWORD,
+    POINTL,
+    DWORD* effect)
+{
+    acceptsDrop_ = false;
+    if (application_)
+    {
+        application_->SetDropHover(false);
+    }
+    if (effect)
+    {
+        *effect = DROPEFFECT_NONE;
+    }
+    if (!dataObject)
+    {
+        return S_OK;
+    }
+
+    FORMATETC format{};
+    format.cfFormat = CF_HDROP;
+    format.dwAspect = DVASPECT_CONTENT;
+    format.lindex = -1;
+    format.tymed = TYMED_HGLOBAL;
+    STGMEDIUM medium{};
+    if (FAILED(dataObject->GetData(&format, &medium)))
+    {
+        return S_OK;
+    }
+    if (medium.tymed == TYMED_HGLOBAL && medium.hGlobal && application_)
+    {
+        application_->HandleDroppedFiles(static_cast<HDROP>(medium.hGlobal));
+        if (effect)
+        {
+            *effect = DROPEFFECT_COPY;
+        }
+    }
+    ReleaseStgMedium(&medium);
+    return S_OK;
+}
 } // namespace
 
 int WINAPI wWinMain(
@@ -1797,8 +2392,9 @@ int WINAPI wWinMain(
         setDpiAwareness(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     }
 
-    const HRESULT comResult = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
-    if (FAILED(comResult))
+    // RegisterDragDrop 需要 OLE。OleInitialize 在 STA 上同时完成 COM 初始化。
+    const HRESULT oleResult = OleInitialize(nullptr);
+    if (FAILED(oleResult))
     {
         MessageBoxW(
             nullptr,
@@ -1817,6 +2413,6 @@ int WINAPI wWinMain(
         }
     }
 
-    CoUninitialize();
+    OleUninitialize();
     return exitCode;
 }

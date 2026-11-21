@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <style>.node{fill:#333}</style>
+  <script>alert(1)</script>
+  <rect width="10" height="10" onclick="alert(1)" onload="alert(2)"></rect>
+  <a href="javascript:alert(3)"><text>x</text></a>
+  <foreignObject width="10" height="10"><div xmlns="http://www.w3.org/1999/xhtml"><img src="x" onerror="alert(4)"></div></foreignObject>
+</svg>
