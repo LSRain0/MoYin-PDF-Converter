@@ -63,6 +63,7 @@ async function applyParsedHostMessage(parsed) {
     case "document-loaded":
       state.pendingDroppedFile = null;
       state.assetsMapped = Boolean(parsed.assetsMapped);
+      state.assetRevision = parsed.assetRevision || "";
       state.relativeImageWarningShown = false;
       updateDocumentName(parsed.name);
       elements.editor.value = parsed.markdown || "";
@@ -106,6 +107,7 @@ async function runCliJob(job) {
   state.cliMode = true;
   state.cliJobId = Number.isInteger(job && job.jobId) ? job.jobId : 0;
   state.assetsMapped = true;
+  state.assetRevision = job?.assetRevision || "";
 
   if (options.theme) {
     elements.theme.value = options.theme;

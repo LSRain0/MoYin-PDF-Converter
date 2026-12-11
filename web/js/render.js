@@ -5,8 +5,17 @@ function mapRelativeImageSources(container) {
     return;
   }
 
+  const revision = state.assetRevision
+    ? `revision=${encodeURIComponent(state.assetRevision)}&`
+    : "";
+  const assetUrl = `https://md-assets.local/image?${revision}path=`;
   for (const image of container.querySelectorAll("img[src]")) {
     const source = image.getAttribute("src") || "";
+    const legacyAsset = /^https:\/\/md-assets\.local\/image\?path=(.*)$/i.exec(source);
+    if (legacyAsset && revision) {
+      image.setAttribute("src", assetUrl + legacyAsset[1]);
+      continue;
+    }
     if (!source ||
         /^(?:data:|blob:|https?:|\/\/|#)/i.test(source)) {
       continue;
@@ -19,10 +28,7 @@ function mapRelativeImageSources(container) {
       continue;
     }
 
-    image.setAttribute(
-      "src",
-      `https://md-assets.local/image?path=${encodeURIComponent(source)}`
-    );
+    image.setAttribute("src", assetUrl + encodeURIComponent(source));
   }
 }
 
@@ -205,6 +211,40 @@ function fitDisplayMath() {
       continue;
     }
     block.style.zoom = Math.max(0.55, available / required).toFixed(3);
+  }
+}
+
+function fitDisplayMathForPrint() {
+  const formulas = elements.preview.querySelectorAll(".math-display:not(.math-error)");
+  if (!formulas.length) {
+    return;
+  }
+
+  elements.paper.dataset.measuringPrint = "";
+  try {
+    for (const formula of formulas) {
+      const available = formula.clientWidth;
+      let required = formula.scrollWidth;
+      const tag = formula.querySelector(".katex-html > .tag");
+      if (tag) {
+        const terms = formula.querySelectorAll(".katex-html > .base");
+        if (terms.length) {
+          const left = terms[0].getBoundingClientRect().left;
+          const right = terms[terms.length - 1].getBoundingClientRect().right;
+          // Keep the expression centered with room for the absolute-positioned tag.
+          const tagSpace = tag.getBoundingClientRect().width + 8;
+          required = Math.max(required, Math.ceil(right - left + 2 * tagSpace));
+        }
+      }
+      if (available > 1 && required > available) {
+        // Keep one CSS pixel for rounding when Chromium paginates the PDF.
+        formula.style.setProperty("--print-math-zoom", (available - 1) / required);
+      } else {
+        formula.style.removeProperty("--print-math-zoom");
+      }
+    }
+  } finally {
+    delete elements.paper.dataset.measuringPrint;
   }
 }
 
@@ -559,8 +599,8 @@ async function waitForPreviewAssets() {
   await nextFrame();
   await nextFrame();
 
-  // 字体就绪后公式宽度会变化，打印前重新做一次自适应。
-  fitDisplayMath();
+  // Print measurements must use the final fonts and paper width.
+  fitDisplayMathForPrint();
 
   return results.filter(loaded => !loaded).length;
 }

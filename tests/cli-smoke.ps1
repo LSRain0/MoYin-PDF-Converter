@@ -174,6 +174,25 @@ $result = Invoke-Cli -Arguments @("convert", (Join-Path $batch "a.md"), (Join-Pa
 Check "两个输入退出码为 0" ($result.ExitCode -eq 0) "exit=$($result.ExitCode)"
 Check "生成两个 PDF" ((Test-PdfHeader (Join-Path $batchOut "a.pdf")) -and (Test-PdfHeader (Join-Path $batchOut "b.pdf")))
 
+Write-Host "== 批量图片按文稿目录解析 =="
+$missingInNextDoc = Join-Path $batch "缺少同名图片.md"
+"# 后一篇文稿`r`n`r`n![应缺失](墨印.png)`r`n" | Set-Content -LiteralPath $missingInNextDoc -Encoding UTF8
+$result = Invoke-Cli -Arguments @("convert", $fixture, $missingInNextDoc, "--out-dir", $batchOut, "--strict", "--json")
+$batchImages = $result.StdOut | ConvertFrom-Json
+Check "首篇加载本地图" ($batchImages.results[0].status -eq "success" -and $batchImages.results[0].failedImages -eq 0)
+Check "下一篇准确报告缺图" ($batchImages.results[1].status -eq "partial" -and $batchImages.results[1].failedImages -eq 1)
+Check "批量严格模式返回 7 并写出缺图 PDF" ($result.ExitCode -eq 7 -and (Test-PdfHeader (Join-Path $batchOut "缺少同名图片.pdf"))) "exit=$($result.ExitCode)"
+
+$legacyAsset = "https://md-assets.local/image?path=$([Uri]::EscapeDataString('墨印.png'))"
+$legacySource = Join-Path $script:work "旧地址.md"
+$legacyMissing = Join-Path $batch "旧地址缺图.md"
+Copy-Item -LiteralPath (Join-Path (Split-Path -Parent $fixture) "墨印.png") -Destination $script:work
+"![图]($legacyAsset)" | Set-Content -LiteralPath $legacySource -Encoding UTF8
+"![图]($legacyAsset)" | Set-Content -LiteralPath $legacyMissing -Encoding UTF8
+$result = Invoke-Cli -Arguments @("convert", $legacySource, $legacyMissing, "--out-dir", $batchOut, "--strict", "--json")
+$legacyImages = $result.StdOut | ConvertFrom-Json
+Check "旧内部图片地址按文稿隔离" ($legacyImages.results[0].status -eq "success" -and $legacyImages.results[1].failedImages -eq 1 -and $result.ExitCode -eq 7)
+
 Write-Host "== 连续运行 =="
 $first = Invoke-Cli -Arguments @("convert", $fixture, "-o", $target)
 $second = Invoke-Cli -Arguments @("convert", $fixture, "-o", $target)

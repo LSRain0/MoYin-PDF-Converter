@@ -170,6 +170,27 @@ test("cli-job 解析出任务与排版选项", () => {
   });
 });
 
+test("界面和 CLI 加载文稿时保留本地图标识", () => {
+  const name = "笔记.md";
+  const markdown = "![图](图.png)";
+  const assetRevision = "2468-42";
+  same(`document-loaded|${b64(name)}|${b64(markdown)}|1|${assetRevision}`, {
+    type: "document-loaded",
+    name,
+    markdown,
+    assetsMapped: true,
+    assetRevision
+  }, {
+    kind: "document-loaded",
+    name,
+    markdown,
+    assetsMapped: true,
+    assetRevision
+  });
+  const packed = `cli-job|7|${b64("{}")}|${b64(name)}|${b64(markdown)}|${assetRevision}`;
+  assert.equal(parseHostMessage(packed).assetRevision, assetRevision);
+});
+
 test("cli-job 缺字段、jobId 非法或 options 不是对象时标为 invalid", () => {
   const validOptions = b64(JSON.stringify({ theme: "academic" }));
   const name = b64("a.md");

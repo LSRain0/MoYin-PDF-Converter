@@ -1256,6 +1256,48 @@
       }
     }
 
+    /* Match the paper dimensions and margins in the native PrintPdfTo settings. */
+    #paper[data-measuring-print] {
+      --print-width: 8.2677in;
+      --print-margin: 0.66in;
+      width: calc(var(--print-width) - 2 * var(--print-margin));
+      border: 0;
+      transition: none;
+      zoom: 1;
+    }
+
+    #paper[data-measuring-print][data-paper="letter"] {
+      --print-width: 8.5in;
+    }
+
+    #paper[data-measuring-print][data-orientation="landscape"] {
+      --print-width: 11.6929in;
+    }
+
+    #paper[data-measuring-print][data-paper="letter"][data-orientation="landscape"] {
+      --print-width: 11in;
+    }
+
+    #paper[data-measuring-print][data-margin="narrow"] {
+      --print-margin: 0.39in;
+    }
+
+    #paper[data-measuring-print][data-margin="wide"] {
+      --print-margin: 0.98in;
+    }
+
+    #paper[data-measuring-print] .paper-body {
+      padding: 0;
+    }
+
+    #paper[data-measuring-print] .math-display {
+      zoom: 1 !important;
+    }
+
+    #paper[data-measuring-print] .katex-display > .katex {
+      text-align: left;
+    }
+
     @media print {
       @page {
         size: auto;
@@ -1311,6 +1353,7 @@
 
       .paper-body .math-display {
         overflow: visible !important;
+        zoom: var(--print-math-zoom, 1) !important;
       }
 
     }

@@ -83,8 +83,8 @@ Build (Windows only):
 | --- | --- |
 | `host-ready` | Handshake |
 | `host-ready\|cli` | Handshake, CLI mode: page skips the welcome render and waits for `cli-job` |
-| `document-loaded\|nameB64\|mdB64\|1` | File opened; `1` = assets mapped |
-| `cli-job\|jobId\|optionsB64\|nameB64\|markdownB64` | CLI only: apply print options, load the document, request an export render |
+| `document-loaded\|nameB64\|mdB64\|1\|assetRevision` | File opened with its local image mapping |
+| `cli-job\|jobId\|optionsB64\|nameB64\|markdownB64\|assetRevision` | CLI only. Apply print options, load the document, and export |
 | `export-state\|busy\|success\|cancelled\|msgB64` | Export progress / result |
 | `error\|msgB64` | Failure toast |
 
@@ -103,9 +103,9 @@ Key web functions:
 | `buildMathExtensions` / `installMathExtensions` | Marked tokenizers for `$…$`, `$$…$$`, `\(...\)`, `\[…\]` |
 | `renderMathElements` | Replace `.md-math` + ` ```math ` fences with `katex.render` |
 | `renderMermaidBlocks` | `mermaid.render` → SVG (strict, `htmlLabels: false`) |
-| `mapRelativeImageSources` | Rewrite local `img src` → `https://md-assets.local/image?path=…` |
-| `waitForPreviewAssets` | Wait images (15s), KaTeX font faces, `fonts.ready`, 2 rAF, `fitDisplayMath` |
-| `fitDisplayMath` | Shrink oversized display math via CSS `zoom` |
+| `mapRelativeImageSources` | Include the document's `assetRevision` in local image URLs so the WebView loads each document's own assets |
+| `waitForPreviewAssets` | Wait for images (15s), KaTeX fonts, `fonts.ready`, and two frames before measuring print formulas |
+| `fitDisplayMath` / `fitDisplayMathForPrint` | Fit wide formulas to the interactive preview or to the printed content width at 100% zoom |
 
 Pipeline order inside `renderMarkdown`:
 

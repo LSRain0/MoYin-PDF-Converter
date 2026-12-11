@@ -1674,16 +1674,36 @@ private:
         const std::wstring uri(rawUri);
         CoTaskMemFree(rawUri);
 
-        constexpr std::wstring_view prefix =
-            L"https://md-assets.local/image?path=";
+        constexpr std::wstring_view prefix = L"https://md-assets.local/image?";
         if (uri.size() < prefix.size() ||
             _wcsnicmp(uri.c_str(), prefix.data(), prefix.size()) != 0)
         {
             return S_OK;
         }
 
-        const std::wstring decodedSource =
-            DecodePercentEncodedUtf8(uri.substr(prefix.size()));
+        std::wstring_view query(uri);
+        query.remove_prefix(prefix.size());
+        constexpr std::wstring_view revisionKey = L"revision=";
+        constexpr std::wstring_view pathKey = L"path=";
+        if (query.starts_with(revisionKey))
+        {
+            query.remove_prefix(revisionKey.size());
+            const auto separator = query.find(L'&');
+            if (separator == std::wstring_view::npos ||
+                query.substr(0, separator) != assetRevision_)
+            {
+                return SetImageResponse(arguments, {}, L"text/plain", 404, L"Not Found");
+            }
+            query.remove_prefix(separator + 1);
+        }
+        if (query.size() < pathKey.size() ||
+            _wcsnicmp(query.data(), pathKey.data(), pathKey.size()) != 0)
+        {
+            return SetImageResponse(arguments, {}, L"text/plain", 404, L"Not Found");
+        }
+        query.remove_prefix(pathKey.size());
+
+        const std::wstring decodedSource = DecodePercentEncodedUtf8(query);
         const std::filesystem::path imagePath =
             ResolveLocalImagePath(decodedSource);
         if (imagePath.empty() || !IsSupportedImagePath(imagePath))
@@ -2051,13 +2071,16 @@ private:
             Base64Encode(WideToUtf8(currentSourceName_)) +
             "|" +
             Base64Encode(markdown) +
-            "|1";
+            "|1|" + WideToUtf8(assetRevision_);
         PostString(Utf8ToWide(packed));
     }
 
     void SetAssetMapping(const std::wstring& directory)
     {
         currentAssetDirectory_ = directory;
+        // WebView2 may reuse a decoded image while the page survives a job.
+        assetRevision_ = std::to_wstring(GetCurrentProcessId()) + L"-" +
+            std::to_wstring(++assetMappingVersion_);
     }
 
     // ---- CLI 运行状态机（4.6） ----
@@ -2113,7 +2136,8 @@ private:
             "cli-job|" + std::to_string(cliJobId_) + "|" +
             Base64Encode(WideToUtf8(optionsJson)) + "|" +
             Base64Encode(WideToUtf8(input.filename().wstring())) + "|" +
-            Base64Encode(std::string_view(markdown));
+            Base64Encode(std::string_view(markdown)) + "|" +
+            WideToUtf8(assetRevision_);
         PostString(Utf8ToWide(packed));
 
         cliCurrentInput_ = input.wstring();
@@ -2478,6 +2502,7 @@ private:
     void ClearAssetMapping()
     {
         currentAssetDirectory_.clear();
+        assetRevision_.clear();
     }
 
     void ExportPdf(const std::wstring& message)
@@ -2971,6 +2996,8 @@ private:
     EventRegistrationToken resourceRequestToken_{};
     std::wstring currentSourcePath_;
     std::wstring currentAssetDirectory_;
+    std::wstring assetRevision_;
+    std::uint64_t assetMappingVersion_ = 0;
     std::wstring currentSourceName_ = L"未命名.md";
     std::wstring pendingOpenPath_;
     std::wstring pendingOpenError_;

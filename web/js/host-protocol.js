@@ -2,7 +2,8 @@
 //   host-ready
 //   drop-hover|1
 //   drop-fallback
-//   document-loaded|nameB64|markdownB64|mappedFlag
+//   document-loaded|nameB64|markdownB64|mappedFlag|assetRevision
+//   cli-job|jobId|optionsB64|nameB64|markdownB64|assetRevision
 //   export-state|busy|success|cancelled|messageB64|pathB64|outcome
 //   error|messageB64
 // Base64 字母表不含 "|"。CODE-01 的完整 JSON 协议不在本次范围。
@@ -69,7 +70,8 @@ function parsePackedHostMessage(raw) {
         jobId,
         options,
         name: decodeUtf8Base64(fields[3] || ""),
-        markdown: decodeUtf8Base64(fields[4] || "")
+        markdown: decodeUtf8Base64(fields[4] || ""),
+        ...(fields[5] && { assetRevision: fields[5] })
       };
     case "drop-hover":
       if (fields.length < 2 || !bit(fields[1])) {
@@ -86,7 +88,8 @@ function parsePackedHostMessage(raw) {
         kind: "document-loaded",
         name: decodeUtf8Base64(fields[1] || ""),
         markdown: decodeUtf8Base64(fields[2] || ""),
-        assetsMapped: fields[3] === "1"
+        assetsMapped: fields[3] === "1",
+        ...(fields[4] && { assetRevision: fields[4] })
       };
     case "export-state":
       if (fields.length < 7 || !bit(fields[1]) || !bit(fields[2]) || !bit(fields[3])) {
@@ -127,7 +130,8 @@ function parseObjectHostMessage(message) {
         kind: "document-loaded",
         name: message.name || "",
         markdown: message.markdown || "",
-        assetsMapped: Boolean(message.assetsMapped ?? message.path)
+        assetsMapped: Boolean(message.assetsMapped ?? message.path),
+        ...(message.assetRevision && { assetRevision: message.assetRevision })
       };
     case "export-state":
       return {

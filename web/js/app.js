@@ -80,6 +80,7 @@ const state = {
   exportInProgress: false,
   renderAfterExport: false,
   assetsMapped: false,
+  assetRevision: "",
   relativeImageWarningShown: false,
   pendingDroppedFile: null,
   lastExportPath: "",
@@ -246,6 +247,7 @@ async function importDroppedFileWithoutMapping(file) {
   try {
     const markdown = await file.text();
     state.assetsMapped = false;
+    state.assetRevision = "";
     state.relativeImageWarningShown = false;
     updateDocumentName(file.name);
     elements.editor.value = markdown;
